@@ -1,10 +1,11 @@
-
 /* أبو حمزة - نظام الإدارة والحسابات */
 const DB='abu_hamza_db', VER=3;
+
 const stores=[
   'customers','suppliers','products','sales','purchases',
   'receipts','payments','expenses','settings','employees','cashAccounts'
 ];
+
 const currencies=[
   ['SAR','ريال سعودي'],
   ['YER','ريال يمني'],
@@ -13,6 +14,7 @@ const currencies=[
 ];
 
 let db,page='dashboard';
+
 const $=s=>document.querySelector(s);
 const num=v=>Number(v)||0;
 const today=()=>new Date().toISOString().slice(0,10);
@@ -177,6 +179,7 @@ const field=(label,name,type='text',value='',required=false)=>`
       type="${type}"
       value="${esc(value)}"
       ${required?'required':''}
+      ${type==='number'?'step="any"':''}
     >
   </div>
 `;
@@ -212,19 +215,108 @@ async function saveSettings(data){
   return add('settings',{...data,key:'main'});
 }
 
+/* الحسابات المالية */
+async function getCashAccounts(){
+  return all('cashAccounts');
+}
+
+async function cashAccountOptions(currency=null){
+  const accounts=await getCashAccounts();
+
+  return accounts
+    .filter(account=>!currency||account.currency===currency)
+    .map(account=>[
+      account.id,
+      `${account.name} - ${curName(account.currency)}`
+    ]);
+}
+
+/*
+  حساب رصيد الصندوق أو البنك من الحركات.
+  لا نخزن الرصيد داخل الحساب حتى لا يتكرر
+  احتساب الحركة عند تعديل أو حذف المستند.
+*/
+async function calculateCashBalances(){
+  const [
+    accounts,sales,receipts,payments,expenses
+  ]=await Promise.all([
+    all('cashAccounts'),
+    all('sales'),
+    all('receipts'),
+    all('payments'),
+    all('expenses')
+  ]);
+
+  return accounts.map(account=>{
+    let balance=num(account.openingBalance);
+
+    sales.forEach(invoice=>{
+      if(invoice.currency!==account.currency)return;
+
+      (invoice.payments||[]).forEach(payment=>{
+        if(Number(payment.accountId)===account.id){
+          balance+=num(payment.amount);
+        }
+      });
+    });
+
+    receipts.forEach(record=>{
+      if(
+        record.currency===account.currency &&
+        Number(record.accountId)===account.id
+      ){
+        balance+=num(record.amount);
+      }
+    });
+
+    payments.forEach(record=>{
+      if(
+        record.currency===account.currency &&
+        Number(record.accountId)===account.id
+      ){
+        balance-=num(record.amount);
+      }
+    });
+
+    expenses.forEach(record=>{
+      if(
+        record.currency===account.currency &&
+        Number(record.accountId)===account.id
+      ){
+        balance-=num(record.amount);
+      }
+    });
+
+    return {...account,balance};
+  });
+}
+
+/* حساب المبلغ المدفوع والمتبقي في فاتورة البيع */
+function invoicePaid(invoice){
+  return (invoice.payments||[]).reduce(
+    (sum,payment)=>sum+num(payment.amount),0
+  );
+}
+
+function invoiceRemaining(invoice){
+  return Math.max(0,num(invoice.total)-invoicePaid(invoice));
+}
+
 /* لوحة التحكم والصفحات */
 async function render(){
   const root=$('#page');
 
   if(page==='dashboard'){
-    const [customers,suppliers,products,sales,purchases]=
-      await Promise.all([
-        all('customers'),
-        all('suppliers'),
-        all('products'),
-        all('sales'),
-        all('purchases')
-      ]);
+    const [
+      customers,suppliers,products,sales,purchases,cashBalances
+    ]=await Promise.all([
+      all('customers'),
+      all('suppliers'),
+      all('products'),
+      all('sales'),
+      all('purchases'),
+      calculateCashBalances()
+    ]);
 
     root.innerHTML=`
       <div class="cards">
@@ -243,7 +335,23 @@ async function render(){
           <button onclick="nav('sales')">فاتورة بيع</button>
           <button onclick="nav('accounts')">كشف حساب</button>
           <button onclick="nav('inventory')">المخزون</button>
+          <button onclick="nav('cash')">الصناديق والبنوك</button>
         </div>
+      </div>
+
+      <div class="panel">
+        <h3>أرصدة الصناديق والبنوك</h3>
+        ${table(
+          ['الحساب','النوع','العملة','الرصيد'],
+          cashBalances.map(account=>`
+            <tr>
+              <td>${esc(account.name)}</td>
+              <td>${esc(account.type)}</td>
+              <td>${account.currency}</td>
+              <td><b>${money(account.balance,account.currency)}</b></td>
+            </tr>
+          `).join('')
+        )}
       </div>
 
       <p class="hint">
@@ -356,12 +464,13 @@ async function render(){
     root.innerHTML=
       head(title,'＋ إضافة',`voucherForm('${page}')`)+
       table(
-        ['رقم','التاريخ','الطرف/البيان','العملة','المبلغ','إجراء'],
+        ['رقم','التاريخ','الطرف/البيان','الحساب المالي','العملة','المبلغ','إجراء'],
         records.map(record=>`
           <tr>
             <td>${record.id}</td>
             <td>${record.date}</td>
             <td>${esc(record.partyName||record.title||'')}</td>
+            <td>${esc(record.accountName||'—')}</td>
             <td>${record.currency}</td>
             <td>${money(record.amount,record.currency)}</td>
             <td>
@@ -421,39 +530,41 @@ async function render(){
     fillPeople();
 
   }else if(page==='reports'){
-    const [sales,purchases,receipts,payments]=await Promise.all([
+    const [sales,purchases,receipts,payments,expenses]=await Promise.all([
       all('sales'),
       all('purchases'),
       all('receipts'),
-      all('payments')
+      all('payments'),
+      all('expenses')
     ]);
 
     root.innerHTML=head('التقارير')+
-      `<p class="hint">ملخص أولي للحركات المسجلة حسب العملة.</p>`+
-      currencies.map(currency=>`
-        <div class="panel" style="margin:12px 0">
-          <b>${currency[1]}</b>
-          <div class="cards">
-            ${[
-              ['المبيعات',sales],
-              ['المشتريات',purchases],
-              ['القبض',receipts],
-              ['الصرف',payments]
-            ].map(([label,list])=>{
-              const total=list
-                .filter(x=>x.currency===currency[0])
-                .reduce((sum,x)=>sum+(x.total||x.amount||0),0);
+      `<p class="hint">ملخص الحركات المسجلة حسب العملة.</p>`+
+      currencies.map(currency=>{
+        const totalOf=list=>list
+          .filter(x=>x.currency===currency[0])
+          .reduce((sum,x)=>sum+(x.total||x.amount||0),0);
 
-              return `
+        return `
+          <div class="panel" style="margin:12px 0">
+            <b>${currency[1]}</b>
+            <div class="cards">
+              ${[
+                ['المبيعات',totalOf(sales)],
+                ['المشتريات',totalOf(purchases)],
+                ['القبض',totalOf(receipts)],
+                ['الصرف',totalOf(payments)],
+                ['المصروفات',totalOf(expenses)]
+              ].map(([label,total])=>`
                 <div class="card">
                   <small>${label}</small>
                   <strong>${money(total,currency[0])}</strong>
                 </div>
-              `;
-            }).join('')}
+              `).join('')}
+            </div>
           </div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
 
   }else if(page==='settings'){
     const settings=await getSettings();
@@ -514,23 +625,26 @@ async function render(){
     };
 
   }else if(page==='cash'){
-    const accounts=await all('cashAccounts');
+    const accounts=await calculateCashBalances();
 
     root.innerHTML=
       head('الصناديق والبنوك','＋ إضافة حساب','cashForm()')+
       table(
-        ['الرقم','اسم الحساب','النوع','العملة'],
+        ['الرقم','اسم الحساب','النوع','العملة','الرصيد'],
         accounts.map(account=>`
           <tr>
             <td>${account.id}</td>
             <td>${esc(account.name)}</td>
             <td>${esc(account.type)}</td>
             <td>${account.currency}</td>
+            <td><b>${money(account.balance,account.currency)}</b></td>
           </tr>
         `).join('')
       );
   }
-}
+}/* =====================================
+   عرض الأصناف والفواتير
+===================================== */
 
 function productTable(products){
   return table(
@@ -554,7 +668,7 @@ function productTable(products){
 
 function invoiceTable(store,invoices){
   return table(
-    ['رقم الفاتورة','التاريخ','الطرف','الأصناف','الإجمالي','إجراءات'],
+    ['رقم الفاتورة','التاريخ','الطرف','الأصناف','الإجمالي','المدفوع','المتبقي','إجراءات'],
     invoices.map(invoice=>`
       <tr>
         <td>#${String(invoice.id).padStart(6,'0')}</td>
@@ -566,6 +680,14 @@ function invoiceTable(store,invoices){
           ).join('، ')}
         </td>
         <td>${money(invoice.total,invoice.currency)}</td>
+        <td>${store==='sales'
+          ?money(invoicePaid(invoice),invoice.currency)
+          :'—'}
+        </td>
+        <td>${store==='sales'
+          ?money(invoiceRemaining(invoice),invoice.currency)
+          :money(invoice.total,invoice.currency)}
+        </td>
         <td>
           <button class="btn light" onclick="printDoc('${store}',${invoice.id})">طباعة</button>
           <button class="btn light" onclick="invoiceForm('${store}',${invoice.id})">تعديل</button>
@@ -703,6 +825,7 @@ window.productForm=async id=>{
 ===================================== */
 
 window.invoiceForm=async(store,editId=null)=>{
+
   const isSale=store==='sales';
 
   const people=await all(
@@ -714,6 +837,11 @@ window.invoiceForm=async(store,editId=null)=>{
   const old=editId
     ?(await all(store)).find(x=>x.id===editId)
     :null;
+
+  if(editId&&!old){
+    toast('الفاتورة غير موجودة');
+    return;
+  }
 
   if(!people.length){
     toast(isSale?'أضف عميلاً أولاً':'أضف مورداً أولاً');
@@ -824,6 +952,46 @@ window.invoiceForm=async(store,editId=null)=>{
         <b id="invTotal">0</b>
       </div>
 
+      ${
+        isSale
+          ?`
+            <hr>
+            <h3>طريقة التحصيل</h3>
+
+            <p class="hint">
+              يمكنك توزيع مبلغ الفاتورة على أكثر من صندوق أو بنك.
+              أي مبلغ غير محصل يبقى ديناً على العميل.
+            </p>
+
+            <div id="salePayments"></div>
+
+            <button
+              type="button"
+              class="btn light"
+              id="addSalePayment">
+              ＋ إضافة حساب للتحصيل
+            </button>
+
+            <div class="invoice-total">
+              المدفوع:
+              <b id="paidTotal">0</b>
+              <br>
+              المتبقي على العميل:
+              <b id="remainingTotal">0</b>
+            </div>
+          `
+          :`
+            <div class="panel">
+              <b>فاتورة شراء آجلة بالكامل</b>
+              <p class="hint">
+                سيتم تسجيل كامل قيمة الفاتورة ديناً على المورد.
+                لا يتم خصم أي مبلغ من الصندوق أو البنك عند حفظها.
+                يتم السداد لاحقاً من خلال سند صرف.
+              </p>
+            </div>
+          `
+      }
+
       ${field('ملاحظات الفاتورة','note','text',old?.note||'')}
 
       <button class="btn">حفظ الفاتورة</button>
@@ -875,10 +1043,9 @@ window.invoiceForm=async(store,editId=null)=>{
       );
 
       /*
-        عند تعديل فاتورة قديمة:
-        نعيد أثرها السابق على المخزون أولاً.
+        إعادة أثر الفاتورة القديمة على المخزون
+        قبل تطبيق التعديل.
       */
-
       if(old){
         for(const line of old.lines||[]){
           const product=productMap.get(line.productId);
@@ -890,11 +1057,6 @@ window.invoiceForm=async(store,editId=null)=>{
           }
         }
       }
-
-      /*
-        نجمع الكميات إذا تكرر الصنف
-        في أكثر من سطر.
-      */
 
       const required={};
 
@@ -917,10 +1079,6 @@ window.invoiceForm=async(store,editId=null)=>{
           );
         }
       }
-
-      /*
-        حساب الإجمالي والضريبة.
-      */
 
       const rawTotal=currentLines.reduce(
         (sum,line)=>sum+line.qty*line.price,
@@ -954,11 +1112,60 @@ window.invoiceForm=async(store,editId=null)=>{
       }
 
       /*
-        تطبيق حركة المخزون:
-        البيع ينقص الكمية.
-        الشراء يزيد الكمية.
+        تحصيل فاتورة البيع:
+        لا نسمح بتحصيل أكبر من إجمالي الفاتورة.
+        كل حساب يجب أن يكون بنفس عملة الفاتورة.
       */
+      let salePayments=[];
 
+      if(isSale){
+        salePayments=[
+          ...$('#salePayments').querySelectorAll('.payment-row')
+        ].map(row=>({
+          accountId:Number(row.querySelector('[name=accountId]').value),
+          amount:num(row.querySelector('[name=paymentAmount]').value)
+        })).filter(payment=>payment.amount>0);
+
+        const accounts=await all('cashAccounts');
+
+        let paid=0;
+
+        for(const payment of salePayments){
+          const account=accounts.find(
+            x=>x.id===payment.accountId
+          );
+
+          if(!account){
+            throw Error('اختر حساباً مالياً صحيحاً');
+          }
+
+          if(account.currency!==form.get('currency')){
+            throw Error('عملة الحساب المالي يجب أن تطابق عملة الفاتورة');
+          }
+
+          paid+=payment.amount;
+        }
+
+        if(paid>total+0.001){
+          throw Error('مجموع التحصيل أكبر من إجمالي الفاتورة');
+        }
+
+        salePayments=salePayments.map(payment=>{
+          const account=accounts.find(
+            x=>x.id===payment.accountId
+          );
+
+          return {
+            ...payment,
+            accountName:account.name,
+            currency:account.currency
+          };
+        });
+      }
+
+      /*
+        تطبيق حركة المخزون.
+      */
       for(const line of currentLines){
         const product=productMap.get(line.productId);
 
@@ -966,10 +1173,6 @@ window.invoiceForm=async(store,editId=null)=>{
           ?-line.qty
           :line.qty;
       }
-
-      /*
-        حفظ الأصناف المتأثرة.
-      */
 
       for(const [id,product] of productMap){
         const original=latestProducts.find(x=>x.id===id);
@@ -996,6 +1199,16 @@ window.invoiceForm=async(store,editId=null)=>{
         updatedAt:new Date().toISOString()
       };
 
+      if(isSale){
+        document.payments=salePayments;
+        document.paid=invoicePaid({...document,payments:salePayments});
+        document.remaining=Math.max(0,total-document.paid);
+      }else{
+        document.payments=[];
+        document.paid=0;
+        document.remaining=total;
+      }
+
       if(old){
         await put(store,document);
       }else{
@@ -1007,8 +1220,7 @@ window.invoiceForm=async(store,editId=null)=>{
     }
   );
 
-  /* تعبئة البيانات القديمة عند التعديل */
-
+  /* تعبئة البيانات القديمة */
   const form=$('#invForm');
 
   form.elements.partyId.value=
@@ -1023,8 +1235,7 @@ window.invoiceForm=async(store,editId=null)=>{
   form.elements.taxRate.value=taxRate;
   form.elements.taxMode.value=taxMode;
 
-  /* إضافة سطر صنف إلى الفاتورة */
-
+  /* إضافة سطر صنف */
   function addLineToUI(line={}){
 
     const product=products.find(
@@ -1086,11 +1297,7 @@ window.invoiceForm=async(store,editId=null)=>{
     addLineToUI();
   };
 
-  /*
-    البحث الفوري عن الأصناف:
-    برقم الصنف أو الاسم أو جزء منه.
-  */
-
+  /* البحث الفوري عن الأصناف */
   $('#lineSearch').oninput=event=>{
 
     const query=event.target.value
@@ -1149,16 +1356,90 @@ window.invoiceForm=async(store,editId=null)=>{
     });
   };
 
+  /* حسابات التحصيل في فاتورة البيع */
+  if(isSale){
+    const accounts=await all('cashAccounts');
+
+    function addPaymentRow(payment={}){
+
+      const currency=form.elements.currency.value;
+
+      const available=accounts.filter(
+        account=>account.currency===currency
+      );
+
+      if(!available.length){
+        toast('أضف حساباً مالياً بنفس عملة الفاتورة أولاً');
+        return;
+      }
+
+      const row=document.createElement('div');
+
+      row.className='payment-row panel';
+
+      row.innerHTML=`
+        <div class="form-grid">
+          <div class="field">
+            <label>حساب التحصيل</label>
+            <select name="accountId">
+              ${opts(available.map(account=>[
+                account.id,
+                account.name
+              ]))}
+            </select>
+          </div>
+
+          <div class="field">
+            <label>المبلغ المحصل</label>
+            <input
+              name="paymentAmount"
+              type="number"
+              min="0"
+              step="any"
+              value="${num(payment.amount)}"
+            >
+          </div>
+        </div>
+
+        <button type="button" class="btn danger remove-payment">
+          حذف
+        </button>
+      `;
+
+      $('#salePayments').append(row);
+
+      if(payment.accountId){
+        row.querySelector('[name=accountId]').value=
+          payment.accountId;
+      }
+
+      row.querySelector('.remove-payment').onclick=()=>{
+        row.remove();
+        calcTotal();
+      };
+
+      row.querySelector('[name=paymentAmount]').oninput=calcTotal;
+    }
+
+    (old?.payments||[]).forEach(addPaymentRow);
+
+    $('#addSalePayment').onclick=()=>{
+      addPaymentRow();
+    };
+
+    form.elements.currency.addEventListener('change',()=>{
+      $('#salePayments').innerHTML='';
+      calcTotal();
+    });
+  }
+
   ['taxEnabled','taxRate','taxMode','currency'].forEach(name=>{
     form.elements[name].addEventListener('change',calcTotal);
   });
 
   calcTotal();
-};
-
-
-/* =====================================
-   حساب إجمالي الفاتورة والضريبة
+};/* =====================================
+   حساب إجمالي الفاتورة والضريبة والتحصيل
 ===================================== */
 
 window.calcTotal=()=>{
@@ -1207,7 +1488,25 @@ window.calcTotal=()=>{
   $('#subtotal').textContent=money(subtotal,currency);
   $('#taxAmount').textContent=money(tax,currency);
   $('#invTotal').textContent=money(total,currency);
+
+  /* تحديث المدفوع والمتبقي في فاتورة البيع */
+  if($('#salePayments')){
+
+    const paidRows=[
+      ...$('#salePayments').querySelectorAll('.payment-row')
+    ];
+
+    const paid=paidRows.reduce((sum,row)=>
+      sum+num(row.querySelector('[name=paymentAmount]').value)
+    ,0);
+
+    $('#paidTotal').textContent=money(paid,currency);
+
+    $('#remainingTotal').textContent=
+      money(Math.max(0,total-paid),currency);
+  }
 };
+
 
 /* =====================================
    سندات القبض والصرف والمصروفات
@@ -1215,50 +1514,83 @@ window.calcTotal=()=>{
 
 window.voucherForm=async store=>{
 
+  const isReceipt=store==='receipts';
+  const isPayment=store==='payments';
   const isExpense=store==='expenses';
 
   const people=isExpense
     ?[]
-    :await all(store==='receipts'?'customers':'suppliers');
+    :await all(isReceipt?'customers':'suppliers');
+
+  const accounts=await all('cashAccounts');
 
   if(!isExpense&&!people.length){
-    toast('أضف الطرف أولاً');
+    toast(isReceipt?'أضف عميلاً أولاً':'أضف مورداً أولاً');
+    return;
+  }
+
+  if(!accounts.length){
+    toast('أضف حساباً مالياً في الصناديق والبنوك أولاً');
     return;
   }
 
   const title={
-    receipts:'سند قبض',
-    payments:'سند صرف',
-    expenses:'مصروف جديد'
+    receipts:'سند قبض من عميل',
+    payments:'سند صرف لمورد',
+    expenses:'سند مصروف'
   }[store];
+
+  const html=`
+    <form id="voucherForm">
+
+      ${
+        isExpense
+          ?field('بيان المصروف','title','text','',true)
+          :sel(
+            isReceipt?'العميل':'المورد',
+            'partyId',
+            people.map(person=>[person.id,person.name])
+          )
+      }
+
+      <div class="form-grid">
+        ${field('التاريخ','date','date',today(),true)}
+        ${sel('العملة','currency',currencies)}
+        ${field('المبلغ','amount','number','',true)}
+      </div>
+
+      <div class="field">
+        <label>الحساب المالي</label>
+        <select name="accountId" required>
+          ${opts(accounts.map(account=>[
+            account.id,
+            `${account.name} - ${curName(account.currency)}`
+          ]))}
+        </select>
+      </div>
+
+      ${field('ملاحظات','note')}
+
+      <div class="panel">
+        <p class="hint">
+          ${
+            isReceipt
+              ?'سيتم إضافة المبلغ إلى الحساب المالي المختار وتخفيض مديونية العميل.'
+              :isPayment
+                ?'سيتم خصم المبلغ من الحساب المالي المختار وتخفيض مديونية المورد.'
+                :'سيتم خصم قيمة المصروف من الحساب المالي المختار.'
+          }
+        </p>
+      </div>
+
+      <button class="btn">حفظ السند</button>
+
+    </form>
+  `;
 
   modal(
     title,
-    `
-      <form>
-
-        ${
-          isExpense
-            ?field('بيان المصروف','title','text','',true)
-            :sel(
-              'الطرف',
-              'partyId',
-              people.map(person=>[person.id,person.name])
-            )
-        }
-
-        <div class="form-grid">
-          ${field('التاريخ','date','date',today(),true)}
-          ${sel('العملة','currency',currencies)}
-          ${field('المبلغ','amount','number','',true)}
-        </div>
-
-        ${field('ملاحظات','note')}
-
-        <button class="btn">حفظ السند</button>
-
-      </form>
-    `,
+    html,
     async form=>{
 
       const amount=num(form.get('amount'));
@@ -1267,16 +1599,41 @@ window.voucherForm=async store=>{
         throw Error('أدخل مبلغاً صحيحاً');
       }
 
+      const accountId=Number(form.get('accountId'));
+
+      const account=accounts.find(
+        x=>x.id===accountId
+      );
+
+      if(!account){
+        throw Error('اختر الحساب المالي');
+      }
+
+      const currency=form.get('currency');
+
+      if(account.currency!==currency){
+        throw Error('عملة الحساب المالي يجب أن تطابق عملة السند');
+      }
+
       const person=people.find(
         x=>x.id===Number(form.get('partyId'))
       );
 
+      if(!isExpense&&!person){
+        throw Error('اختر العميل أو المورد');
+      }
+
+      /*
+        حفظ السند مع الحساب المالي.
+      */
       const id=await add(store,{
         partyId:person?.id||null,
         partyName:person?.name||'',
         title:form.get('title'),
         date:form.get('date'),
-        currency:form.get('currency'),
+        currency,
+        accountId:account.id,
+        accountName:account.name,
         amount,
         note:form.get('note'),
         createdAt:new Date().toISOString()
@@ -1287,55 +1644,159 @@ window.voucherForm=async store=>{
       },250);
     }
   );
+
+  const form=$('#voucherForm');
+
+  /* اختيار عملة الحساب عند تغيير عملة السند */
+  form.elements.currency.addEventListener('change',()=>{
+    const currency=form.elements.currency.value;
+
+    const available=accounts.filter(
+      account=>account.currency===currency
+    );
+
+    form.elements.accountId.innerHTML=
+      opts(available.map(account=>[
+        account.id,
+        account.name
+      ]));
+  });
+
+  /* اختيار عملة الحساب الأولى */
+  const firstAccount=accounts[0];
+
+  form.elements.currency.value=firstAccount.currency;
+
+  form.elements.accountId.value=firstAccount.id;
 };
 
 
 /* =====================================
-   كشف حساب العميل والمورد
+   كشف حساب العميل والمورد والموظف
 ===================================== */
 
 async function ledger(kind,id){
 
-  if(kind==='employees'){
-    return [];
-  }
-
-  const invoiceStore=
-    kind==='customers'?'sales':'purchases';
-
-  const voucherStore=
-    kind==='customers'?'receipts':'payments';
-
-  const [invoices,vouchers]=await Promise.all([
-    all(invoiceStore),
-    all(voucherStore)
+  const [invoices,receipts,payments,expenses]=await Promise.all([
+    all(kind==='customers'?'sales':'purchases'),
+    all('receipts'),
+    all('payments'),
+    all('expenses')
   ]);
 
-  const invoiceRows=invoices
-    .filter(x=>x.partyId===id)
-    .map(x=>({
-      type:kind==='customers'?'فاتورة بيع':'فاتورة شراء',
-      id:x.id,
-      date:x.date,
-      currency:x.currency,
-      plus:x.total,
-      minus:0,
-      ref:x
-    }));
+  let rows=[];
 
-  const voucherRows=vouchers
-    .filter(x=>x.partyId===id)
-    .map(x=>({
-      type:kind==='customers'?'سند قبض':'سند صرف',
-      id:x.id,
-      date:x.date,
-      currency:x.currency,
-      plus:0,
-      minus:x.amount,
-      ref:x
-    }));
+  if(kind==='customers'){
 
-  return [...invoiceRows,...voucherRows].sort((a,b)=>
+    /*
+      فاتورة البيع تزيد مديونية العميل.
+      سند القبض يخفض مديونية العميل.
+    */
+    invoices
+      .filter(x=>x.partyId===id)
+      .forEach(invoice=>{
+
+        const paid=invoicePaid(invoice);
+
+        rows.push({
+          type:'فاتورة بيع',
+          id:invoice.id,
+          date:invoice.date,
+          currency:invoice.currency,
+          plus:invoice.total,
+          minus:0,
+          ref:invoice
+        });
+
+        /*
+          عرض التحصيل المباشر من الفاتورة
+          كحركة مستقلة في كشف الحساب.
+        */
+        (invoice.payments||[]).forEach(payment=>{
+          rows.push({
+            type:'تحصيل من فاتورة بيع',
+            id:invoice.id,
+            date:invoice.date,
+            currency:invoice.currency,
+            plus:0,
+            minus:payment.amount,
+            accountName:payment.accountName,
+            ref:invoice
+          });
+        });
+      });
+
+    receipts
+      .filter(x=>x.partyId===id)
+      .forEach(record=>{
+        rows.push({
+          type:'سند قبض',
+          id:record.id,
+          date:record.date,
+          currency:record.currency,
+          plus:0,
+          minus:record.amount,
+          accountName:record.accountName,
+          ref:record
+        });
+      });
+
+  }else if(kind==='suppliers'){
+
+    /*
+      فاتورة الشراء تزيد المبلغ المستحق للمورد.
+      سند الصرف يخفض المبلغ المستحق للمورد.
+    */
+    invoices
+      .filter(x=>x.partyId===id)
+      .forEach(invoice=>{
+        rows.push({
+          type:'فاتورة شراء',
+          id:invoice.id,
+          date:invoice.date,
+          currency:invoice.currency,
+          plus:invoice.total,
+          minus:0,
+          ref:invoice
+        });
+      });
+
+    payments
+      .filter(x=>x.partyId===id)
+      .forEach(record=>{
+        rows.push({
+          type:'سند صرف',
+          id:record.id,
+          date:record.date,
+          currency:record.currency,
+          plus:0,
+          minus:record.amount,
+          accountName:record.accountName,
+          ref:record
+        });
+      });
+
+  }else if(kind==='employees'){
+
+    const employeePayments=payments.filter(
+      x=>x.partyId===id&&x.partyType==='employees'
+    );
+
+    employeePayments.forEach(record=>{
+      rows.push({
+        type:'سلفة موظف',
+        id:record.id,
+        date:record.date,
+        currency:record.currency,
+        plus:record.amount,
+        minus:0,
+        accountName:record.accountName,
+        ref:record
+      });
+    });
+  }
+
+  return rows.sort((a,b)=>
     a.date.localeCompare(b.date)||a.id-b.id
   );
 }
@@ -1373,6 +1834,10 @@ window.showAccount=async()=>{
 };
 
 
+/* =====================================
+   عرض كشف الحساب
+===================================== */
+
 function ledgerHTML(person,rows){
 
   const balances={};
@@ -1392,12 +1857,15 @@ function ledgerHTML(person,rows){
     const documentStore=
       row.type.includes('بيع')?'sales':
       row.type.includes('شراء')?'purchases':
-      row.type.includes('قبض')?'receipts':'payments';
+      row.type.includes('قبض')?'receipts':
+      row.type.includes('صرف')?'payments':
+      'payments';
 
     return `
       <tr>
         <td>${row.date}</td>
         <td>${row.type} #${row.id}</td>
+        <td>${row.accountName||'—'}</td>
         <td>${row.currency}</td>
         <td>${money(row.plus,row.currency)}</td>
         <td>${money(row.minus,row.currency)}</td>
@@ -1444,7 +1912,7 @@ function ledgerHTML(person,rows){
       <div>${totals}</div>
 
       ${table(
-        ['التاريخ','الحركة','العملة','مدين','دائن','الرصيد','تفاصيل'],
+        ['التاريخ','الحركة','الحساب المالي','العملة','مدين','دائن','الرصيد','تفاصيل'],
         body
       )}
 
@@ -1468,54 +1936,97 @@ function showLedger(person,rows){
   window.printLedgerFromPage=()=>{
     printLedger(person.name,rows);
   };
-}
-
-
-/* =====================================
+}/* =====================================
    طباعة كشف الحساب
 ===================================== */
 
-window.printLedger=(name,rows)=>{
+window.printLedger=(personName,rows)=>{
 
   const balances={};
 
   const body=rows.map(row=>{
 
-    const balance=(balances[row.currency]||0)
-      +num(row.plus)-num(row.minus);
+    const currency=row.currency;
 
-    balances[row.currency]=balance;
+    balances[currency]=
+      (balances[currency]||0)+
+      num(row.plus)-num(row.minus);
+
+    const balance=balances[currency];
 
     return `
       <tr>
-        <td>${row.date}</td>
-        <td>${row.type}</td>
-        <td>${row.currency}</td>
-        <td>${money(row.plus,row.currency)}</td>
-        <td>${money(row.minus,row.currency)}</td>
-        <td>${money(Math.abs(balance),row.currency)}</td>
+        <td>${esc(row.date)}</td>
+        <td>${esc(row.type)}</td>
+        <td>${esc(row.accountName||'—')}</td>
+        <td>${esc(currency)}</td>
+        <td>${money(row.plus,currency)}</td>
+        <td>${money(row.minus,currency)}</td>
+        <td>${money(Math.abs(balance),currency)}
+          ${balance>0?'مدين':balance<0?'دائن':'متوازن'}
+        </td>
       </tr>
     `;
-
   }).join('');
 
-  printHTML(`
-    <h2>أبو حمزة - كشف حساب</h2>
-    <h3>${esc(name)}</h3>
+  const totals=Object.entries(balances).map(([currency,balance])=>`
+    <p>
+      <strong>${esc(currency)}:</strong>
+      ${money(Math.abs(balance),currency)}
+      ${balance>0?'مدين':balance<0?'دائن':'متوازن'}
+    </p>
+  `).join('');
 
-    <table>
-      <tr>
-        <th>التاريخ</th>
-        <th>الحركة</th>
-        <th>العملة</th>
-        <th>مدين</th>
-        <th>دائن</th>
-        <th>الرصيد</th>
-      </tr>
+  const html=`
+    <html dir="rtl">
+    <head>
+      <meta charset="UTF-8">
+      <title>كشف حساب ${esc(personName)}</title>
+      <style>
+        body{font-family:Arial,sans-serif;padding:25px;color:#222}
+        h2{text-align:center;margin-bottom:25px}
+        table{width:100%;border-collapse:collapse;margin-top:20px}
+        th,td{border:1px solid #aaa;padding:9px;text-align:center}
+        th{background:#eee}
+        .summary{margin-top:20px;padding:12px;border:1px solid #aaa}
+        @media print{button{display:none}}
+      </style>
+    </head>
+    <body>
+      <h2>كشف حساب ${esc(personName)}</h2>
+      <p>تاريخ الطباعة: ${today()}</p>
+      <table>
+        <thead>
+          <tr>
+            <th>التاريخ</th>
+            <th>الحركة</th>
+            <th>الحساب المالي</th>
+            <th>العملة</th>
+            <th>مدين</th>
+            <th>دائن</th>
+            <th>الرصيد</th>
+          </tr>
+        </thead>
+        <tbody>${body}</tbody>
+      </table>
+      <div class="summary">
+        <h3>الرصيد النهائي</h3>
+        ${totals}
+      </div>
+      <script>window.onload=()=>window.print();<\/script>
+    </body>
+    </html>
+  `;
 
-      ${body}
-    </table>
-  `);
+  const win=window.open('','_blank');
+
+  if(!win){
+    toast('اسمح بفتح النوافذ المنبثقة للطباعة');
+    return;
+  }
+
+  win.document.write(html);
+  win.document.close();
 };
 
 
@@ -1525,347 +2036,849 @@ window.printLedger=(name,rows)=>{
 
 window.printDoc=async(store,id)=>{
 
-  const record=(await all(store)).find(x=>x.id===id);
+  const record=(await all(store)).find(
+    item=>item.id===Number(id)
+  );
 
-  if(!record)return;
+  if(!record){
+    toast('المستند غير موجود');
+    return;
+  }
 
-  const titles={
-    sales:'فاتورة مبيعات',
-    purchases:'فاتورة مشتريات',
-    receipts:'سند قبض',
-    payments:'سند صرف',
-    expenses:'سند مصروف'
-  };
+  const isSale=store==='sales';
+  const isPurchase=store==='purchases';
+  const isReceipt=store==='receipts';
+  const isPayment=store==='payments';
+  const isExpense=store==='expenses';
 
-  const rows=(record.lines||[]).map(line=>`
-    <tr>
-      <td>${esc(line.code||'')}</td>
-      <td>${esc(line.name)}</td>
-      <td>${line.qty}</td>
-      <td>${money(line.price,record.currency)}</td>
-      <td>${money(line.qty*line.price,record.currency)}</td>
-    </tr>
-  `).join('');
+  let title='مستند';
 
-  const body=record.lines
+  if(isSale)title='فاتورة بيع';
+  if(isPurchase)title='فاتورة شراء';
+  if(isReceipt)title='سند قبض';
+  if(isPayment)title='سند صرف';
+  if(isExpense)title='سند مصروف';
+
+  let lines='';
+
+  if(isSale||isPurchase){
+
+    lines=(record.items||[]).map(item=>`
+      <tr>
+        <td>${esc(item.code||'')}</td>
+        <td>${esc(item.name||'')}</td>
+        <td>${num(item.qty)}</td>
+        <td>${money(item.price,record.currency)}</td>
+        <td>${money(item.qty*item.price,record.currency)}</td>
+      </tr>
+    `).join('');
+  }
+
+  const paid=isSale?invoicePaid(record):0;
+
+  const remaining=isSale
+    ?Math.max(0,num(record.total)-paid)
+    :0;
+
+  const paymentDetails=isSale
+    ?(record.payments||[]).map(payment=>`
+      <tr>
+        <td>${esc(payment.accountName||'')}</td>
+        <td>${money(payment.amount,record.currency)}</td>
+      </tr>
+    `).join('')
+    :'';
+
+  const partyName=record.partyName||
+    record.customerName||
+    record.supplierName||
+    '';
+
+  const accountName=record.accountName||'—';
+
+  const details=isReceipt||isPayment||isExpense
     ?`
-      <table>
-        <tr>
-          <th>رقم الصنف</th>
-          <th>الصنف</th>
-          <th>الكمية</th>
-          <th>السعر</th>
-          <th>الإجمالي</th>
-        </tr>
-        ${rows}
-      </table>
-
-      <p>قبل الضريبة: ${money(record.subtotal??record.total,record.currency)}</p>
-
-      <p>الضريبة: ${money(record.tax||0,record.currency)}</p>
+      <div class="info">
+        <p><strong>الطرف:</strong> ${esc(partyName||'—')}</p>
+        <p><strong>الحساب المالي:</strong> ${esc(accountName)}</p>
+        <p><strong>العملة:</strong> ${esc(record.currency||'')}</p>
+        <p><strong>المبلغ:</strong> ${money(record.amount,record.currency)}</p>
+        <p><strong>البيان:</strong> ${esc(record.title||record.note||'—')}</p>
+      </div>
     `
     :`
-      <p>المبلغ: <b>${money(record.amount,record.currency)}</b></p>
+      <div class="info">
+        <p><strong>الطرف:</strong> ${esc(partyName||'—')}</p>
+        <p><strong>التاريخ:</strong> ${esc(record.date||'')}</p>
+        <p><strong>رقم الفاتورة:</strong> ${record.id}</p>
+      </div>
     `;
 
-  printHTML(`
-    <div class="paper-head">
-      <h1>أبو حمزة</h1>
-      <h2>${titles[store]||'مستند'}</h2>
-    </div>
+  const html=`
+    <html dir="rtl">
+    <head>
+      <meta charset="UTF-8">
+      <title>${title}</title>
+      <style>
+        body{font-family:Arial,sans-serif;padding:25px;color:#222}
+        h2{text-align:center}
+        .info{border:1px solid #bbb;padding:12px;margin:18px 0}
+        table{width:100%;border-collapse:collapse;margin-top:15px}
+        th,td{border:1px solid #aaa;padding:9px;text-align:center}
+        th{background:#eee}
+        .total{margin-top:20px;border:1px solid #aaa;padding:12px}
+        .footer{text-align:center;margin-top:35px}
+      </style>
+    </head>
+    <body>
+      <h2>${title}</h2>
 
-    <p>
-      رقم المستند:
-      <b>${String(id).padStart(6,'0')}</b>
-      التاريخ: ${record.date}
-    </p>
+      ${details}
 
-    <p>الطرف: ${esc(record.partyName||record.title||'—')}</p>
+      ${
+        isSale||isPurchase
+        ?`
+          <table>
+            <thead>
+              <tr>
+                <th>رقم الصنف</th>
+                <th>الصنف</th>
+                <th>الكمية</th>
+                <th>السعر</th>
+                <th>الإجمالي</th>
+              </tr>
+            </thead>
+            <tbody>${lines}</tbody>
+          </table>
 
-    ${body}
+          <div class="total">
+            <p>الإجمالي قبل الضريبة: ${money(record.subtotal,record.currency)}</p>
+            <p>الضريبة: ${money(record.tax,record.currency)}</p>
+            <h3>الإجمالي النهائي: ${money(record.total,record.currency)}</h3>
 
-    <h3>
-      الإجمالي:
-      ${money(record.total??record.amount,record.currency)}
-    </h3>
+            ${
+              isSale
+              ?`
+                <h3>المدفوع: ${money(paid,record.currency)}</h3>
+                <h3>المتبقي: ${money(remaining,record.currency)}</h3>
 
-    <p>ملاحظات: ${esc(record.note||'')}</p>
+                <h4>تفاصيل التحصيل</h4>
+                <table>
+                  <thead>
+                    <tr><th>الحساب المالي</th><th>المبلغ</th></tr>
+                  </thead>
+                  <tbody>${paymentDetails}</tbody>
+                </table>
+              `
+              :''
+            }
+          </div>
+        `
+        :''
+      }
 
-    <div class="signatures">
-      <span>المستلم</span>
-      <span>المحاسب</span>
-      <span>الختم</span>
-    </div>
-  `);
-};
+      <div class="footer">
+        <p>شكراً لتعاملكم معنا</p>
+        <p>تاريخ الطباعة: ${today()}</p>
+      </div>
 
-
-function printHTML(html){
+      <script>window.onload=()=>window.print();<\/script>
+    </body>
+    </html>
+  `;
 
   const win=window.open('','_blank');
 
   if(!win){
-    alert('اسمح بالنوافذ المنبثقة حتى تتمكن من الطباعة');
+    toast('اسمح بفتح النوافذ المنبثقة للطباعة');
     return;
   }
 
-  win.document.write(`
-    <html lang="ar" dir="rtl">
-
-      <head>
-        <meta charset="utf-8">
-
-        <title>أبو حمزة</title>
-
-        <style>
-          body{
-            font-family:Arial,sans-serif;
-            color:#222;
-            padding:20mm;
-          }
-
-          h1{color:#123d32}
-
-          table{
-            width:100%;
-            border-collapse:collapse;
-            margin:20px 0;
-          }
-
-          td,th{
-            border:1px solid #aaa;
-            padding:10px;
-            text-align:right;
-          }
-
-          .paper-head{
-            text-align:center;
-            border-bottom:3px double #123d32;
-            padding-bottom:12px;
-          }
-
-          .signatures{
-            display:flex;
-            justify-content:space-between;
-            margin-top:90px;
-          }
-
-          @page{
-            size:A4;
-            margin:15mm;
-          }
-        </style>
-
-      </head>
-
-      <body>
-
-        ${html}
-
-        <script>
-          window.onload=()=>window.print();
-        <\/script>
-
-      </body>
-    </html>
-  `);
-
+  win.document.write(html);
   win.document.close();
-}
+};
 
 
 /* =====================================
-   حذف السجلات والفواتير
+   حذف السجلات
 ===================================== */
 
 window.removeRow=async(store,id)=>{
 
-  if(!confirm('هل تريد حذف هذا السجل؟'))return;
+  if(!confirm('هل أنت متأكد من حذف هذا السجل؟'))return;
 
-  await del(store,id);
+  await del(store,Number(id));
+
+  toast('تم حذف السجل');
 
   await render();
-
-  toast('تم الحذف');
 };
 
 
+/* =====================================
+   حذف الفواتير مع تحديث المخزون
+===================================== */
+
 window.removeInvoice=async(store,id)=>{
 
-  if(!confirm(
-    'سيتم حذف الفاتورة وإلغاء أثرها على المخزون. هل تريد المتابعة؟'
-  ))return;
+  if(!confirm('سيتم حذف الفاتورة وإلغاء أثرها على المخزون. هل تريد المتابعة؟'))return;
 
-  const invoice=(await all(store)).find(x=>x.id===id);
+  const invoice=(await all(store)).find(
+    item=>item.id===Number(id)
+  );
 
   if(!invoice)return;
 
   const products=await all('products');
 
-  const changes=new Map(
-    products.map(product=>[
-      product.id,
-      {...product}
-    ])
-  );
+  for(const item of invoice.items||[]){
 
-  /*
-    حذف فاتورة البيع يعيد الكمية للمخزون.
-    حذف فاتورة الشراء ينقص الكمية من المخزون.
-  */
-
-  for(const line of invoice.lines||[]){
-
-    const product=changes.get(line.productId);
+    const product=products.find(
+      p=>p.id===item.productId
+    );
 
     if(!product)continue;
 
-    product.qty+=store==='sales'
-      ?num(line.qty)
-      :-num(line.qty);
-
-    if(product.qty<0){
-
-      alert(
-        'لا يمكن حذف الفاتورة لأن مخزون الصنف '+
-        product.name+
-        ' سيصبح بالسالب.'
-      );
-
-      return;
+    if(store==='sales'){
+      product.stock=num(product.stock)+num(item.qty);
+    }else{
+      product.stock=num(product.stock)-num(item.qty);
     }
+
+    await put('products',product);
   }
 
-  for(const product of changes.values()){
-
-    const original=products.find(x=>x.id===product.id);
-
-    if(original&&product.qty!==original.qty){
-      await put('products',product);
-    }
-  }
-
-  await del(store,id);
-
-  await render();
+  await del(store,Number(id));
 
   toast('تم حذف الفاتورة وتحديث المخزون');
+
+  await render();
 };
 
 
+/* =====================================
+   حذف الصنف
+===================================== */
+
 window.removeProduct=async id=>{
+
+  const product=(await all('products')).find(
+    item=>item.id===Number(id)
+  );
+
+  if(!product)return;
 
   const sales=await all('sales');
   const purchases=await all('purchases');
 
   const used=[...sales,...purchases].some(invoice=>
-    (invoice.lines||[]).some(line=>line.productId===id)
+    (invoice.items||[]).some(item=>
+      item.productId===Number(id)
+    )
   );
 
   if(used){
-    alert('لا يمكن حذف صنف مستخدم في فاتورة. يمكنك تعديل بياناته بدلاً من ذلك.');
+    toast('لا يمكن حذف صنف مستخدم في فواتير سابقة');
     return;
   }
 
-  if(confirm('هل تريد حذف الصنف؟')){
-    await del('products',id);
-    await render();
-  }
-};
+  if(!confirm(`هل تريد حذف الصنف ${product.name}؟`))return;
 
+  await del('products',Number(id));
 
-window.removePerson=async(store,id)=>{
+  toast('تم حذف الصنف');
 
-  let documents=[];
-
-  if(store==='customers'){
-    documents=await all('sales');
-  }
-
-  if(store==='suppliers'){
-    documents=await all('purchases');
-  }
-
-  if(documents.some(x=>x.partyId===id)){
-    alert('لا يمكن حذف طرف لديه فواتير مسجلة');
-    return;
-  }
-
-  if(confirm('هل تريد حذف هذا السجل؟')){
-    await del(store,id);
-    await render();
-  }
+  await render();
 };
 
 
 /* =====================================
-   الصناديق والحسابات البنكية
+   حذف العميل أو المورد
+===================================== */
+
+window.removePerson=async(kind,id)=>{
+
+  const person=(await all(kind)).find(
+    item=>item.id===Number(id)
+  );
+
+  if(!person)return;
+
+  const store=kind==='customers'?'sales':'purchases';
+
+  const invoices=await all(store);
+
+  const used=invoices.some(
+    invoice=>invoice.partyId===Number(id)
+  );
+
+  if(used){
+    toast('لا يمكن حذف طرف لديه فواتير مسجلة');
+    return;
+  }
+
+  const voucherStore=kind==='customers'
+    ?'receipts'
+    :'payments';
+
+  const vouchers=await all(voucherStore);
+
+  const hasVoucher=vouchers.some(
+    item=>item.partyId===Number(id)
+  );
+
+  if(hasVoucher){
+    toast('لا يمكن حذف طرف لديه سندات مسجلة');
+    return;
+  }
+
+  if(!confirm(`هل تريد حذف ${person.name}؟`))return;
+
+  await del(kind,Number(id));
+
+  toast('تم الحذف');
+
+  await render();
+};/* =====================================
+   إضافة حساب مالي: صندوق أو بنك
 ===================================== */
 
 window.cashForm=()=>{
 
-  modal(
-    'إضافة حساب صندوق أو بنك',
+  const html=`
+    <form id="cashForm">
 
-    `
-      <form>
+      ${field('اسم الحساب','name','text','',true)}
 
-        <div class="form-grid">
+      <div class="form-grid">
+        ${sel('نوع الحساب','type',[
+          ['cash','صندوق نقدي'],
+          ['bank','حساب بنكي'],
+          ['mada','شبكة مدى'],
+          ['transfer','تحويلات']
+        ])}
 
-          ${field('اسم الحساب','name','text','',true)}
+        ${sel('العملة','currency',currencies)}
+      </div>
 
-          ${sel('نوع الحساب','type',[
-            ['cash','صندوق نقدي'],
-            ['mada','مدى'],
-            ['bank','حساب بنكي'],
-            ['transfer','تحويل بنكي']
-          ])}
+      ${field('الرصيد الافتتاحي','openingBalance','number','0')}
 
-          ${sel('العملة','currency',currencies)}
+      ${field('ملاحظات','note')}
 
-        </div>
+      <button class="btn">حفظ الحساب</button>
 
-        <button class="btn">حفظ الحساب</button>
+    </form>
+  `;
 
-      </form>
-    `,
+  modal('إضافة حساب مالي',html,async form=>{
 
-    async form=>{
+    const name=form.get('name').trim();
 
-      const name=form.get('name').trim();
+    if(!name)throw Error('اكتب اسم الحساب');
 
-      if(!name)throw Error('اسم الحساب مطلوب');
+    const openingBalance=num(form.get('openingBalance'));
 
-      await add('cashAccounts',{
-        name,
-        type:form.get('type'),
-        currency:form.get('currency'),
-        openingBalance:0
-      });
-    }
-  );
+    await add('cashAccounts',{
+      name,
+      type:form.get('type'),
+      currency:form.get('currency'),
+      openingBalance,
+      note:form.get('note'),
+      createdAt:new Date().toISOString()
+    });
+
+    toast('تمت إضافة الحساب المالي');
+
+    await render();
+  });
 };
 
 
 /* =====================================
-   النسخ الاحتياطي والاستعادة
+   حساب أرصدة الصناديق والبنوك
 ===================================== */
 
-window.backup=async()=>{
+window.calculateCashBalances=async()=>{
 
-  const data={
-    app:'abu-hamza',
-    version:3,
+  const accounts=await all('cashAccounts');
+
+  const [sales,receipts,payments,expenses]=await Promise.all([
+    all('sales'),
+    all('receipts'),
+    all('payments'),
+    all('expenses')
+  ]);
+
+  return accounts.map(account=>{
+
+    let balance=num(account.openingBalance);
+
+    /*
+      تحصيلات فواتير البيع.
+    */
+    sales.forEach(invoice=>{
+
+      if(invoice.currency!==account.currency)return;
+
+      (invoice.payments||[]).forEach(payment=>{
+
+        if(Number(payment.accountId)===Number(account.id)){
+          balance+=num(payment.amount);
+        }
+
+      });
+    });
+
+    /*
+      سندات القبض.
+    */
+    receipts.forEach(record=>{
+
+      if(
+        Number(record.accountId)===Number(account.id)&&
+        record.currency===account.currency
+      ){
+        balance+=num(record.amount);
+      }
+
+    });
+
+    /*
+      سندات الصرف.
+    */
+    payments.forEach(record=>{
+
+      if(
+        Number(record.accountId)===Number(account.id)&&
+        record.currency===account.currency
+      ){
+        balance-=num(record.amount);
+      }
+
+    });
+
+    /*
+      المصروفات.
+    */
+    expenses.forEach(record=>{
+
+      if(
+        Number(record.accountId)===Number(account.id)&&
+        record.currency===account.currency
+      ){
+        balance-=num(record.amount);
+      }
+
+    });
+
+    return{
+      ...account,
+      balance
+    };
+
+  });
+};
+
+
+/* =====================================
+   عرض أرصدة الصناديق والبنوك
+===================================== */
+
+window.renderCashBalances=async()=>{
+
+  const accounts=await calculateCashBalances();
+
+  const container=$('#cashBalances');
+
+  if(!container)return;
+
+  if(!accounts.length){
+    container.innerHTML=`
+      <div class="empty">
+        لا توجد حسابات مالية حتى الآن
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML=accounts.map(account=>`
+
+    <div class="panel">
+
+      <div class="section-head">
+        <h3>${esc(account.name)}</h3>
+
+        <span class="pill">
+          ${
+            account.type==='bank'?'بنك':
+            account.type==='mada'?'مدى':
+            account.type==='transfer'?'تحويلات':
+            'صندوق'
+          }
+        </span>
+      </div>
+
+      <h2>${money(account.balance,account.currency)}</h2>
+
+      <p class="hint">
+        الرصيد الافتتاحي:
+        ${money(account.openingBalance,account.currency)}
+      </p>
+
+      <p class="hint">
+        العملة: ${esc(curName(account.currency))}
+      </p>
+
+      <button class="btn light"
+        onclick="cashStatement(${account.id})">
+        كشف حركة الحساب
+      </button>
+
+    </div>
+
+  `).join('');
+};
+
+
+/* =====================================
+   كشف حركة حساب مالي
+===================================== */
+
+window.cashStatement=async id=>{
+
+  const account=(await all('cashAccounts')).find(
+    item=>item.id===Number(id)
+  );
+
+  if(!account)return;
+
+  const [sales,receipts,payments,expenses]=await Promise.all([
+    all('sales'),
+    all('receipts'),
+    all('payments'),
+    all('expenses')
+  ]);
+
+  const rows=[];
+
+  sales.forEach(invoice=>{
+
+    if(invoice.currency!==account.currency)return;
+
+    (invoice.payments||[]).forEach(payment=>{
+
+      if(Number(payment.accountId)!==account.id)return;
+
+      rows.push({
+        date:invoice.date,
+        type:'تحصيل فاتورة بيع',
+        description:`فاتورة بيع رقم ${invoice.id}`,
+        plus:num(payment.amount),
+        minus:0
+      });
+
+    });
+  });
+
+  receipts.forEach(record=>{
+
+    if(
+      Number(record.accountId)!==account.id||
+      record.currency!==account.currency
+    )return;
+
+    rows.push({
+      date:record.date,
+      type:'سند قبض',
+      description:record.partyName||'قبض',
+      plus:num(record.amount),
+      minus:0
+    });
+
+  });
+
+  payments.forEach(record=>{
+
+    if(
+      Number(record.accountId)!==account.id||
+      record.currency!==account.currency
+    )return;
+
+    rows.push({
+      date:record.date,
+      type:'سند صرف',
+      description:record.partyName||'صرف',
+      plus:0,
+      minus:num(record.amount)
+    });
+
+  });
+
+  expenses.forEach(record=>{
+
+    if(
+      Number(record.accountId)!==account.id||
+      record.currency!==account.currency
+    )return;
+
+    rows.push({
+      date:record.date,
+      type:'مصروف',
+      description:record.title||record.note||'مصروف',
+      plus:0,
+      minus:num(record.amount)
+    });
+
+  });
+
+  rows.sort((a,b)=>a.date.localeCompare(b.date));
+
+  let balance=num(account.openingBalance);
+
+  const body=rows.map(row=>{
+
+    balance+=row.plus-row.minus;
+
+    return`
+      <tr>
+        <td>${esc(row.date)}</td>
+        <td>${esc(row.type)}</td>
+        <td>${esc(row.description)}</td>
+        <td>${money(row.plus,account.currency)}</td>
+        <td>${money(row.minus,account.currency)}</td>
+        <td>${money(balance,account.currency)}</td>
+      </tr>
+    `;
+
+  }).join('');
+
+  const html=`
+    <div class="panel">
+
+      <h3>كشف حساب: ${esc(account.name)}</h3>
+
+      <p>
+        الرصيد الافتتاحي:
+        ${money(account.openingBalance,account.currency)}
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>التاريخ</th>
+            <th>الحركة</th>
+            <th>البيان</th>
+            <th>داخل</th>
+            <th>خارج</th>
+            <th>الرصيد</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${body}
+        </tbody>
+      </table>
+
+      <h3>
+        الرصيد الحالي:
+        ${money(balance,account.currency)}
+      </h3>
+
+      <button class="btn"
+        onclick="printCashStatement(${account.id})">
+        طباعة الكشف
+      </button>
+
+    </div>
+  `;
+
+  $('#modalTitle').textContent='كشف حركة الحساب المالي';
+  $('#modalBody').innerHTML=html;
+  $('#modal').classList.remove('hidden');
+};
+
+
+/* =====================================
+   طباعة كشف حركة الحساب المالي
+===================================== */
+
+window.printCashStatement=async id=>{
+
+  const account=(await all('cashAccounts')).find(
+    item=>item.id===Number(id)
+  );
+
+  if(!account)return;
+
+  const [sales,receipts,payments,expenses]=await Promise.all([
+    all('sales'),
+    all('receipts'),
+    all('payments'),
+    all('expenses')
+  ]);
+
+  const rows=[];
+
+  sales.forEach(invoice=>{
+    (invoice.payments||[]).forEach(payment=>{
+      if(
+        Number(payment.accountId)===account.id&&
+        invoice.currency===account.currency
+      ){
+        rows.push({
+          date:invoice.date,
+          type:'تحصيل فاتورة بيع',
+          description:`فاتورة بيع رقم ${invoice.id}`,
+          plus:num(payment.amount),
+          minus:0
+        });
+      }
+    });
+  });
+
+  receipts.forEach(record=>{
+    if(
+      Number(record.accountId)===account.id&&
+      record.currency===account.currency
+    ){
+      rows.push({
+        date:record.date,
+        type:'سند قبض',
+        description:record.partyName||'قبض',
+        plus:num(record.amount),
+        minus:0
+      });
+    }
+  });
+
+  payments.forEach(record=>{
+    if(
+      Number(record.accountId)===account.id&&
+      record.currency===account.currency
+    ){
+      rows.push({
+        date:record.date,
+        type:'سند صرف',
+        description:record.partyName||'صرف',
+        plus:0,
+        minus:num(record.amount)
+      });
+    }
+  });
+
+  expenses.forEach(record=>{
+    if(
+      Number(record.accountId)===account.id&&
+      record.currency===account.currency
+    ){
+      rows.push({
+        date:record.date,
+        type:'مصروف',
+        description:record.title||'مصروف',
+        plus:0,
+        minus:num(record.amount)
+      });
+    }
+  });
+
+  rows.sort((a,b)=>a.date.localeCompare(b.date));
+
+  let balance=num(account.openingBalance);
+
+  const body=rows.map(row=>{
+
+    balance+=row.plus-row.minus;
+
+    return`
+      <tr>
+        <td>${esc(row.date)}</td>
+        <td>${esc(row.type)}</td>
+        <td>${esc(row.description)}</td>
+        <td>${money(row.plus,account.currency)}</td>
+        <td>${money(row.minus,account.currency)}</td>
+        <td>${money(balance,account.currency)}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const win=window.open('','_blank');
+
+  if(!win){
+    toast('اسمح بفتح النوافذ المنبثقة للطباعة');
+    return;
+  }
+
+  win.document.write(`
+    <html dir="rtl">
+    <head>
+      <meta charset="UTF-8">
+      <title>كشف ${esc(account.name)}</title>
+      <style>
+        body{font-family:Arial;padding:25px}
+        h2{text-align:center}
+        table{width:100%;border-collapse:collapse;margin-top:20px}
+        th,td{border:1px solid #aaa;padding:9px;text-align:center}
+        th{background:#eee}
+      </style>
+    </head>
+    <body>
+      <h2>كشف حركة ${esc(account.name)}</h2>
+      <p>الرصيد الافتتاحي: ${money(account.openingBalance,account.currency)}</p>
+      <table>
+        <thead>
+          <tr>
+            <th>التاريخ</th>
+            <th>الحركة</th>
+            <th>البيان</th>
+            <th>داخل</th>
+            <th>خارج</th>
+            <th>الرصيد</th>
+          </tr>
+        </thead>
+        <tbody>${body}</tbody>
+      </table>
+      <h3>الرصيد النهائي: ${money(balance,account.currency)}</h3>
+      <script>window.onload=()=>window.print();<\/script>
+    </body>
+    </html>
+  `);
+
+  win.document.close();
+};
+
+
+/* =====================================
+   النسخ الاحتياطي للبيانات
+===================================== */
+
+window.backupData=async()=>{
+
+  const stores=[
+    'customers',
+    'suppliers',
+    'products',
+    'sales',
+    'purchases',
+    'receipts',
+    'payments',
+    'expenses',
+    'settings',
+    'employees',
+    'cashAccounts'
+  ];
+
+  const backup={
+    app:'أبو حمزة للمحاسبة والإدارة',
+    version:2,
     createdAt:new Date().toISOString(),
-    stores:{}
+    data:{}
   };
 
   for(const store of stores){
-    data.stores[store]=await all(store);
+    backup.data[store]=await all(store);
   }
 
   const blob=new Blob(
-    [JSON.stringify(data,null,2)],
+    [JSON.stringify(backup,null,2)],
     {type:'application/json'}
   );
 
@@ -1874,93 +2887,356 @@ window.backup=async()=>{
   const link=document.createElement('a');
 
   link.href=url;
-  link.download='abu-hamza-backup.json';
+  link.download=`abu-hamza-backup-${today()}.json`;
 
+  document.body.appendChild(link);
   link.click();
+  link.remove();
 
-  setTimeout(()=>{
-    URL.revokeObjectURL(url);
-  },1000);
+  URL.revokeObjectURL(url);
 
   toast('تم تجهيز النسخة الاحتياطية');
 };
 
 
-window.restore=async event=>{
+/* =====================================
+   استعادة نسخة احتياطية
+===================================== */
 
-  try{
+window.restoreBackup=()=>{
 
-    const file=event.target.files?.[0];
+  const picker=document.createElement('input');
+
+  picker.type='file';
+  picker.accept='.json,application/json';
+
+  picker.onchange=async()=>{
+
+    const file=picker.files[0];
 
     if(!file)return;
 
-    const data=JSON.parse(await file.text());
+    try{
 
-    if(!data.stores){
-      throw Error('ملف غير صالح');
-    }
+      const content=await file.text();
 
-    if(!confirm(
-      'سيتم استيراد البيانات وإضافتها إلى البيانات الحالية. متابعة؟'
-    ))return;
+      const backup=JSON.parse(content);
 
-    for(const store of stores){
-
-      for(const record of data.stores[store]||[]){
-
-        const copy={...record};
-
-        delete copy.id;
-
-        await add(store,copy);
+      if(
+        !backup||
+        !backup.data||
+        backup.app!=='أبو حمزة للمحاسبة والإدارة'
+      ){
+        throw Error('الملف ليس نسخة احتياطية صحيحة لهذا النظام');
       }
+
+      const stores=[
+        'customers',
+        'suppliers',
+        'products',
+        'sales',
+        'purchases',
+        'receipts',
+        'payments',
+        'expenses',
+        'settings',
+        'employees',
+        'cashAccounts'
+      ];
+
+      for(const store of stores){
+        if(!Array.isArray(backup.data[store])){
+          throw Error(`بيانات ${store} غير موجودة أو غير صحيحة`);
+        }
+      }
+
+      if(!confirm(
+        'تحذير: استعادة النسخة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟'
+      ))return;
+
+      for(const store of stores){
+
+        await clearStore(store);
+
+        for(const record of backup.data[store]){
+          await put(store,record);
+        }
+      }
+
+      toast('تمت استعادة النسخة الاحتياطية');
+
+      location.reload();
+
+    }catch(error){
+
+      alert(error.message||'تعذر استعادة النسخة الاحتياطية');
+
+    }
+  };
+
+  picker.click();
+};
+
+
+/* =====================================
+   مسح بيانات جدول من قاعدة البيانات
+===================================== */
+
+async function clearStore(storeName){
+
+  return new Promise((resolve,reject)=>{
+
+    const transaction=db.transaction(
+      storeName,
+      'readwrite'
+    );
+
+    const request=transaction.objectStore(storeName).clear();
+
+    request.onsuccess=()=>resolve();
+    request.onerror=()=>reject(request.error);
+    transaction.onerror=()=>reject(transaction.error);
+
+  });
+}/* =====================================
+   سلفة الموظف
+===================================== */
+
+window.employeeAdvanceForm=async()=>{
+
+  const employees=await all('employees');
+  const accounts=await all('cashAccounts');
+
+  if(!employees.length){
+    toast('أضف موظفاً أولاً');
+    return;
+  }
+
+  if(!accounts.length){
+    toast('أضف حساباً مالياً أولاً');
+    return;
+  }
+
+  const html=`
+    <form id="employeeAdvanceForm">
+
+      ${sel(
+        'الموظف',
+        'partyId',
+        employees.map(employee=>[
+          employee.id,
+          employee.name
+        ])
+      )}
+
+      <div class="form-grid">
+        ${field('التاريخ','date','date',today(),true)}
+        ${sel('العملة','currency',currencies)}
+      </div>
+
+      ${field('مبلغ السلفة','amount','number','',true)}
+
+      <div class="field">
+        <label>الحساب المالي الذي ستخرج منه السلفة</label>
+        <select name="accountId" required>
+          ${opts(accounts.map(account=>[
+            account.id,
+            `${account.name} - ${curName(account.currency)}`
+          ]))}
+        </select>
+      </div>
+
+      ${field('ملاحظات','note')}
+
+      <button class="btn">حفظ السلفة</button>
+
+    </form>
+  `;
+
+  modal('سلفة موظف',html,async form=>{
+
+    const employee=employees.find(
+      item=>item.id===Number(form.get('partyId'))
+    );
+
+    const account=accounts.find(
+      item=>item.id===Number(form.get('accountId'))
+    );
+
+    const amount=num(form.get('amount'));
+    const currency=form.get('currency');
+
+    if(!employee)throw Error('اختر الموظف');
+
+    if(!account)throw Error('اختر الحساب المالي');
+
+    if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
+
+    if(account.currency!==currency){
+      throw Error('عملة الحساب يجب أن تطابق عملة السلفة');
     }
 
-    toast('تم استيراد البيانات');
+    const id=await add('payments',{
+      partyId:employee.id,
+      partyName:employee.name,
+      partyType:'employees',
+      title:'سلفة موظف',
+      date:form.get('date'),
+      currency,
+      accountId:account.id,
+      accountName:account.name,
+      amount,
+      note:form.get('note'),
+      createdAt:new Date().toISOString()
+    });
+
+    toast('تم تسجيل سلفة الموظف');
+
+    setTimeout(()=>{
+      printDoc('payments',id);
+    },250);
 
     await render();
+  });
 
-  }catch(error){
+  const form=$('#employeeAdvanceForm');
 
-    alert(error.message||'تعذر استيراد الملف');
+  form.elements.currency.value=accounts[0].currency;
+  form.elements.accountId.value=accounts[0].id;
 
-  }finally{
+  form.elements.currency.addEventListener('change',()=>{
 
-    event.target.value='';
+    const currency=form.elements.currency.value;
+
+    const available=accounts.filter(
+      account=>account.currency===currency
+    );
+
+    form.elements.accountId.innerHTML=
+      opts(available.map(account=>[
+        account.id,
+        account.name
+      ]));
+  });
+};
+
+
+/* =====================================
+   كشف حساب الموظف
+===================================== */
+
+window.showEmployeeLedger=async id=>{
+
+  const employee=(await all('employees')).find(
+    item=>item.id===Number(id)
+  );
+
+  if(!employee)return;
+
+  const rows=await ledger('employees',employee.id);
+
+  showLedger(employee,rows);
+};
+
+
+/* =====================================
+   تقرير أرصدة الأطراف
+===================================== */
+
+window.getPartyBalances=async(kind)=>{
+
+  const people=await all(kind);
+
+  const result=[];
+
+  for(const person of people){
+
+    const rows=await ledger(kind,person.id);
+
+    const balances={};
+
+    rows.forEach(row=>{
+
+      balances[row.currency]=
+        (balances[row.currency]||0)+
+        num(row.plus)-num(row.minus);
+
+    });
+
+    result.push({
+      id:person.id,
+      name:person.name,
+      balances
+    });
+  }
+
+  return result;
+};
+
+
+/* =====================================
+   تحديث عرض الصناديق عند فتح الصفحة
+===================================== */
+
+window.refreshCashBalances=async()=>{
+
+  if($('#cashBalances')){
+    await renderCashBalances();
   }
 };
 
 
 /* =====================================
-   تشغيل النظام
+   أدوات فحص البيانات
 ===================================== */
 
-$('#backupTop').onclick=backup;
+window.checkAppData=async()=>{
 
-(async()=>{
+  const stores=[
+    'customers',
+    'suppliers',
+    'products',
+    'sales',
+    'purchases',
+    'receipts',
+    'payments',
+    'expenses',
+    'employees',
+    'cashAccounts'
+  ];
+
+  const result={};
+
+  for(const store of stores){
+    result[store]=(await all(store)).length;
+  }
+
+  console.table(result);
+
+  return result;
+};
+
+
+/* =====================================
+   تشغيل التطبيق
+===================================== */
+
+window.addEventListener('load',async()=>{
 
   try{
 
-    db=await openDB();
-
-    $('#connection').textContent=
-      navigator.onLine?'● متصل':'● دون اتصال';
-
     await render();
 
-    if('serviceWorker' in navigator){
-
-      navigator.serviceWorker
-        .register('./sw.js')
-        .catch(error=>console.error(error));
+    if($('#cashBalances')){
+      await renderCashBalances();
     }
 
   }catch(error){
 
-    console.error(error);
+    console.error('App startup error:',error);
 
-    alert('تعذر فتح قاعدة البيانات المحلية');
+    toast('حدث خطأ أثناء تشغيل النظام');
 
   }
 
-})();
+});
