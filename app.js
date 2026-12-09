@@ -1,5 +1,5 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=4;
+const DB='abu_hamza_db', VER=3;
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
