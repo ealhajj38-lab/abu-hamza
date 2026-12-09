@@ -7,13 +7,46 @@ const stores=[
 ];
 
 const currencies=[
-  ['SAR','ريال سعودي'],
-  ['YER','ريال يمني'],
-  ['USD','دولار أمريكي'],
-  ['AED','درهم إماراتي']
+  ['SAR','ريال سعودي']
 ];
 
 let db,page='dashboard';
+
+/* تسجيل الدخول عبر Supabase: اسم 001 مرتبط ببريد الحساب دون تخزين كلمة المرور */
+let supabaseClient=null;
+let authReady=false;
+function setAuthMessage(message){const el=document.getElementById('loginMessage');if(el)el.textContent=message||'';}
+function showAuthGate(show){
+  const gate=document.getElementById('authGate');
+  if(gate)gate.hidden=!show;
+  document.body.classList.toggle('auth-locked',!!show);
+}
+async function initializeAuthentication(){
+  const cfg=window.ABU_HAMZA_CONFIG;
+  if(!cfg||!window.supabase?.createClient){
+    showAuthGate(true);setAuthMessage('تعذر تحميل خدمة تسجيل الدخول. اتصل بالإنترنت ثم أعد تحميل الصفحة.');return false;
+  }
+  supabaseClient=window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+  const {data,error}=await supabaseClient.auth.getSession();
+  if(error){console.warn('Auth session check:',error);}
+  if(data?.session){showAuthGate(false);authReady=true;return true;}
+  showAuthGate(true);
+  const form=document.getElementById('loginForm');
+  if(form&&!form.dataset.bound){
+    form.dataset.bound='1';
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();setAuthMessage('جارٍ التحقق...');
+      const username=document.getElementById('loginUsername').value.trim();
+      const password=document.getElementById('loginPassword').value;
+      if(username!==cfg.LOGIN_USERNAME){setAuthMessage('اسم المستخدم غير صحيح');return;}
+      const {data:loginData,error:loginError}=await supabaseClient.auth.signInWithPassword({email:cfg.LOGIN_EMAIL,password});
+      if(loginError||!loginData?.session){setAuthMessage(loginError?.message==='Email not confirmed'?'يجب تأكيد البريد الإلكتروني للمستخدم من لوحة Supabase.':'تعذر تسجيل الدخول. تحقق من كلمة المرور وتأكيد البريد الإلكتروني.');return;}
+      authReady=true;showAuthGate(false);setAuthMessage('');await render();
+    });
+  }
+  return false;
+}
+
 
 const $=s=>document.querySelector(s);
 const num=v=>Number(v)||0;
@@ -267,7 +300,7 @@ function printBaseStyles(extra=''){
   return `<style>
     *{box-sizing:border-box}body{font-family:Arial,Tahoma,sans-serif;color:#171717;direction:rtl;margin:0;padding:18px;font-size:13px}
     .org-header{display:flex;align-items:center;justify-content:center;gap:12px;text-align:center;border-bottom:1px solid #777;padding-bottom:10px;margin-bottom:12px}
-    .org-logo{max-width:86px;max-height:70px;object-fit:contain}.org-details h2{margin:0 0 5px;font-size:18px}.org-details div{margin:2px 0}
+    .org-logo{width:100%;max-width:100%;max-height:150px;height:auto;object-fit:contain;display:block;margin:0 auto 8px}.org-details h2{margin:0 0 5px;font-size:18px}.org-details div{margin:2px 0}
     h1,h2,h3{text-align:center}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border:1px solid #777;padding:6px;text-align:center}th{background:#eee}
     .summary{border:1px solid #777;padding:9px;margin-top:12px}.muted{color:#555}.center{text-align:center}
     @media print{button{display:none!important}body{padding:0}}
@@ -1968,25 +2001,26 @@ window.printLedger=async(personName,rows,kind='customers')=>{
 window.printDoc=async(store,id)=>{
   const record=(await all(store)).find(item=>item.id===Number(id));if(!record){toast('المستند غير موجود');return;}
   const isSale=store==='sales',isPurchase=store==='purchases',isReceipt=store==='receipts',isPayment=store==='payments',isExpense=store==='expenses',isTransfer=store==='cashTransfers';
-  const title=isSale?'فاتورة بيع':isPurchase?'فاتورة شراء':isReceipt?'سند قبض':isPayment?'سند صرف':isExpense?'سند مصروف':isTransfer?'سند تحويل':'مستند';
+  const printAmount=value=>new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(num(value));
+  const title=isSale?'فاتورة ضريبية مبسطة':isPurchase?'فاتورة شراء':isReceipt?'سند قبض':isPayment?'سند صرف':isExpense?'سند مصروف':isTransfer?'سند تحويل':'مستند';
   const orgHeader=await organizationPrintHeader();
   const lines=(record.lines||[]).map(item=>{
     const gross=num(item.qty)*num(item.price);let lineTax=0;
     if(record.taxEnabled&&num(record.taxRate)>0){
       lineTax=record.taxMode==='inclusive'?gross-(gross/(1+num(record.taxRate)/100)):gross*num(record.taxRate)/100;
     }
-    return `<tr><td>${esc(westernDigits(item.code||''))}</td><td>${esc(item.name||'')}</td><td>${westernDigits(item.qty)}</td><td>${money(item.price,record.currency)}</td><td>${money(lineTax,record.currency)}</td><td>${money(gross,record.currency)}</td></tr>`;
+    return `<tr><td>${esc(westernDigits(item.code||''))}</td><td>${esc(item.name||'')}</td><td>${westernDigits(item.qty)}</td><td>${printAmount(item.price)}</td><td>${printAmount(lineTax)}</td><td>${printAmount(gross)}</td></tr>`;
   }).join('');
   const paid=isSale?invoicePaid(record):0,remaining=isSale?Math.max(0,num(record.total)-paid):0;
   const partyName=record.partyName||record.customerName||record.supplierName||'';
   const isThermal=isSale||isReceipt||isPayment||isTransfer;
-  const paymentDetails=isSale?(record.payments||[]).map(p=>`<tr><td>${esc(p.accountName||'')}</td><td>${money(p.amount,record.currency)}</td></tr>`).join(''):'';
+  const paymentDetails=isSale?(record.payments||[]).map(p=>`<tr><td>${esc(p.accountName||'')}</td><td>${printAmount(p.amount)}</td></tr>`).join(''):'';
   const invoiceNotes=isSale?(await getSettings()).invoiceNotes||'':'';
   const barcode=isSale?code39Svg(record.id):'';
-  const detailBlock=isSale||isPurchase?`<div class="info"><div>الطرف: ${esc(partyName||'—')}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:isTransfer?`<div class="info"><div>رقم التحويل: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>من حساب: ${esc(record.fromAccountName)}</div><div>إلى حساب: ${esc(record.toAccountName)}</div><div>العملة: ${esc(record.currency)}</div><div>المبلغ: ${money(record.amount,record.currency)}</div><div>البيان: ${esc(record.note||'—')}</div></div>`:`<div class="info"><div>رقم السند: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>الطرف: ${esc(partyName||'—')}</div><div>الحساب المالي: ${esc(record.accountName||'—')}</div><div>العملة: ${esc(record.currency||'')}</div><div>المبلغ: ${money(record.amount,record.currency)}</div><div>البيان: ${esc(record.title||record.note||'—')}</div></div>`;
-  const itemBlock=isSale||isPurchase?`<table><thead><tr><th>رقم الصنف</th><th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${money(record.subtotal,record.currency)}</div><div>الضريبة (${westernDigits(record.taxRate||0)}%): ${money(record.tax,record.currency)}</div><h3>الإجمالي مع الضريبة: ${money(record.total,record.currency)}</h3>${isSale?`<div>المدفوع: ${money(paid,record.currency)}</div><div>المتبقي: ${money(remaining,record.currency)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
+  const detailBlock=isSale||isPurchase?`<div class="info"><div>الطرف: ${esc(partyName||'—')}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:isTransfer?`<div class="info"><div>رقم التحويل: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>من حساب: ${esc(record.fromAccountName)}</div><div>إلى حساب: ${esc(record.toAccountName)}</div><div>العملة: ${esc(record.currency)}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.note||'—')}</div></div>`:`<div class="info"><div>رقم السند: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>الطرف: ${esc(partyName||'—')}</div><div>الحساب المالي: ${esc(record.accountName||'—')}</div><div>العملة: ${esc(record.currency||'')}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.title||record.note||'—')}</div></div>`;
+  const itemBlock=isSale||isPurchase?`<table><thead><tr><th>رقم الصنف</th><th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${printAmount(record.subtotal)}</div><div>الضريبة (${westernDigits(record.taxRate||0)}%): ${printAmount(record.tax)}</div><h3>الإجمالي مع الضريبة: ${printAmount(record.total)}</h3>${isSale?`<div>المدفوع: ${printAmount(paid)}</div><div>المتبقي: ${printAmount(remaining)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
   const notesBlock=isSale&&invoiceNotes.trim()?`<div class="invoice-notes"><b>ملاحظات وشروط الاستبدال والاسترجاع</b>${invoiceNotes.split(/\r?\n/).filter(Boolean).map(line=>`<div>${esc(line)}</div>`).join('')}</div>`:'';
-  const thermalCss='@page{size:80mm auto;margin:3mm}body{width:74mm;margin:0 auto;padding:0;font-size:11px}.org-header{display:block;text-align:center;border:0;margin-bottom:6px}.org-logo{max-width:55px;max-height:45px}.org-details h2{font-size:14px}.org-details div{font-size:10px}.info{margin:6px 0;padding:5px;border:1px dashed #555}.info div{margin:3px 0}h1{font-size:16px;margin:7px 0}.barcode{display:block;margin:5px auto;max-width:100%;height:48px}table{font-size:9px;margin:7px 0}th,td{padding:3px 2px}.total{padding:6px;margin-top:7px}.total h3{font-size:14px}.invoice-notes{border-top:1px dashed #555;padding-top:6px;margin-top:8px;font-size:9px;line-height:1.5}.footer{text-align:center;margin:10px 0;font-size:10px}';
+  const thermalCss='@page{size:80mm auto;margin:3mm}body{width:74mm;margin:0 auto;padding:0;font-size:11px}.org-header{display:block;text-align:center;border:0;margin-bottom:6px}.org-logo{width:100%;max-width:100%;max-height:110px;height:auto;object-fit:contain;display:block;margin:0 auto 6px}.org-details h2{font-size:14px}.org-details div{font-size:10px}.info{margin:6px 0;padding:5px;border:1px dashed #555}.info div{margin:3px 0}h1{font-size:16px;margin:7px 0}.barcode{display:block;margin:5px auto;max-width:100%;height:48px}table{font-size:9px;margin:7px 0}th,td{padding:3px 2px}.total{padding:6px;margin-top:7px}.total h3{font-size:14px}.invoice-notes{border-top:1px dashed #555;padding-top:6px;margin-top:8px;font-size:9px;line-height:1.5}.footer{text-align:center;margin:10px 0;font-size:10px}';
   const css=isThermal?thermalCss:'@page{size:A4;margin:12mm}';
   const html=`<html dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>${printBaseStyles(css)}</head><body>${orgHeader}<h1>${title}</h1>${isSale?`<div class="center">${barcode}<div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:''}${detailBlock}${itemBlock}${notesBlock}<div class="footer"><p>شكراً لتعاملكم معنا</p><p>تاريخ الطباعة: ${westernDigits(today())}</p></div></body></html>`;
   openPrintWindow(html);
@@ -3078,6 +3112,8 @@ window.addEventListener('load',async()=>{
     // يجب فتح قاعدة البيانات قبل أي قراءة أو كتابة.
     db=await openDB();
 
+    const authenticated=await initializeAuthentication();
+    if(!authenticated)return;
     await render();
     normalizeVisibleDigits();
 

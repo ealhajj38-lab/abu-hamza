@@ -1,18 +1,20 @@
 /* أبو حمزة - Service Worker */
-const CACHE = 'abu-hamza-v10';
+const CACHE = 'abu-hamza-v12';
 
 const CORE_ASSETS = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './config.js',
   './manifest.webmanifest'
 ];
 
 const OPTIONAL_ASSETS = [
   './icon-192.png',
   './icon-512.png',
-  './icon.svg'
+  './icon.svg',
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js'
 ];
 
 self.addEventListener('install', event => {

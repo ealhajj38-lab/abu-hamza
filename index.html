@@ -81,6 +81,22 @@
 
 <div id="toast" class="toast"></div>
 
+<div id="authGate" class="auth-gate" aria-live="polite">
+  <form id="loginForm" class="auth-card">
+    <div class="auth-mark">أح</div>
+    <h2>تسجيل الدخول</h2>
+    <p>أبو حمزة للمحاسبة والإدارة</p>
+    <label for="loginUsername">اسم المستخدم</label>
+    <input id="loginUsername" name="username" value="001" autocomplete="username" required>
+    <label for="loginPassword">كلمة المرور</label>
+    <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+    <button class="btn" type="submit">دخول</button>
+    <div id="loginMessage" role="alert"></div>
+  </form>
+</div>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js"></script>
 <script src="app.js"></script>
 
 <script>
@@ -107,5 +123,12 @@
 })();
 </script>
 
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Service worker registration failed:', error));
+  });
+}
+</script>
 </body>
 </html>
