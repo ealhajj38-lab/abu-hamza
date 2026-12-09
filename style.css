@@ -801,3 +801,105 @@ tbody tr:hover{
     box-shadow:none;
   }
 }
+
+/* توزيع مبالغ التحصيل في فاتورة البيع */
+
+.payment-section{
+  background:#f7faf8;
+  border:1px solid #dce8df;
+  border-radius:13px;
+  padding:14px;
+  margin:15px 0;
+}
+
+.payment-section h3{
+  color:var(--green);
+  font-size:15px;
+  margin:0 0 12px;
+}
+
+.payment-rows{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+
+.payment-row{
+  display:grid;
+  grid-template-columns:1.4fr 1fr auto;
+  gap:9px;
+  align-items:end;
+  padding:11px;
+  background:#fff;
+  border:1px solid var(--line);
+  border-radius:10px;
+}
+
+.payment-row .field{
+  margin-bottom:0;
+}
+
+.payment-row button{
+  min-height:40px;
+}
+
+.payment-summary{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:9px;
+  margin-top:13px;
+}
+
+.payment-summary .summary-item{
+  padding:11px;
+  border-radius:10px;
+  background:#fff;
+  border:1px solid var(--line);
+  min-width:0;
+}
+
+.payment-summary small{
+  display:block;
+  color:var(--muted);
+  font-size:11px;
+}
+
+.payment-summary strong{
+  display:block;
+  color:var(--green);
+  font-size:15px;
+  margin-top:5px;
+  overflow-wrap:anywhere;
+}
+
+.payment-summary .remaining strong{
+  color:var(--danger);
+}
+
+.payment-add{
+  margin-top:12px;
+}
+
+.payment-warning{
+  color:var(--danger);
+  background:#fff0ee;
+  border:1px solid #f0d0cc;
+  border-radius:8px;
+  padding:9px;
+  font-size:12px;
+  margin-top:10px;
+}
+
+@media(max-width:600px){
+  .payment-row{
+    grid-template-columns:1fr;
+  }
+
+  .payment-summary{
+    grid-template-columns:1fr;
+  }
+
+  .payment-row button{
+    width:100%;
+  }
+}
