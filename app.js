@@ -669,6 +669,20 @@ async function render(){
         </form>
       </div>
       <div class="panel">
+        <h3>تغيير كلمة المرور</h3>
+        <p class="hint">غيّر كلمة مرور الدخول الخاصة بالمستخدم 001. ستُحدَّث في حسابك على Supabase.</p>
+        <form id="changePasswordForm">
+          <div class="form-grid">
+            ${field('كلمة المرور الحالية','currentPassword','password','',true)}
+            ${field('كلمة المرور الجديدة','newPassword','password','',true)}
+            ${field('تأكيد كلمة المرور الجديدة','confirmPassword','password','',true)}
+          </div>
+          <small class="hint">استخدم كلمة مرور جديدة لا تقل عن 8 أحرف أو أرقام.</small>
+          <button class="btn" type="submit">تحديث كلمة المرور</button>
+          <div id="passwordChangeMessage" role="status" aria-live="polite"></div>
+        </form>
+      </div>
+      <div class="panel">
         <h3>إعداد الضريبة</h3>
         <form id="taxSettings"><div class="form-grid">
           <div class="field"><label>تفعيل الضريبة</label><select name="taxEnabled"><option value="false" ${!settings.taxEnabled?'selected':''}>متوقفة</option><option value="true" ${settings.taxEnabled?'selected':''}>مفعلة</option></select></div>
@@ -690,6 +704,33 @@ async function render(){
       toast('تم حفظ معلومات المؤسسة');await render();
     };
     $('#taxSettings').onsubmit=async event=>{event.preventDefault();const form=new FormData(event.target);await saveSettings({taxEnabled:form.get('taxEnabled')==='true',taxRate:num(form.get('taxRate')),taxMode:form.get('taxMode')});toast('تم حفظ إعدادات الضريبة');};
+    $('#changePasswordForm').onsubmit=async event=>{
+      event.preventDefault();
+      const form=new FormData(event.target);
+      const currentPassword=String(form.get('currentPassword')||'');
+      const newPassword=String(form.get('newPassword')||'');
+      const confirmPassword=String(form.get('confirmPassword')||'');
+      const message=$('#passwordChangeMessage');
+      const say=text=>{if(message)message.textContent=text;};
+      const cfg=window.ABU_HAMZA_CONFIG;
+      if(!supabaseClient||!authReady||!cfg){say('جلسة الدخول غير جاهزة. أعد تحميل التطبيق ثم حاول مجدداً.');return;}
+      if(newPassword.length<8){say('كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف أو أرقام.');return;}
+      if(newPassword!==confirmPassword){say('تأكيد كلمة المرور غير مطابق.');return;}
+      if(newPassword===currentPassword){say('اختر كلمة مرور مختلفة عن الحالية.');return;}
+      const button=event.submitter; if(button)button.disabled=true;
+      say('جارٍ تحديث كلمة المرور...');
+      try{
+        const {error:verifyError}=await supabaseClient.auth.signInWithPassword({email:cfg.LOGIN_EMAIL,password:currentPassword});
+        if(verifyError){say('كلمة المرور الحالية غير صحيحة.');return;}
+        const {error:updateError}=await supabaseClient.auth.updateUser({password:newPassword});
+        if(updateError){say(updateError.message||'تعذر تحديث كلمة المرور.');return;}
+        event.target.reset();
+        say('تم تغيير كلمة المرور بنجاح. استخدم كلمة المرور الجديدة في تسجيل الدخول القادم.');
+      }catch(error){
+        console.error('Password update failed:',error);
+        say('حدث خطأ أثناء تحديث كلمة المرور. تحقق من اتصال الإنترنت وحاول مجدداً.');
+      }finally{if(button)button.disabled=false;}
+    };
 
   }else if(page==='cash'){
     const accounts=await calculateCashBalances();

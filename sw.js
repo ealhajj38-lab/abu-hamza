@@ -1,5 +1,5 @@
 /* أبو حمزة - Service Worker */
-const CACHE = 'abu-hamza-v12';
+const CACHE = 'abu-hamza-v13';
 
 const CORE_ASSETS = [
   './',
