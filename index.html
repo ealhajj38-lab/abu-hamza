@@ -22,7 +22,6 @@
   <button class="nav" data-page="payments">− <span>سندات الصرف</span></button>
   <button class="nav" data-page="inventory">▦ <span>المخزون</span></button>
   <button class="nav" data-page="expenses">↗ <span>المصروفات</span></button>
-  <button class="nav" data-page="accounts">◎ <span>كشف الحساب</span></button>
   <button class="nav" data-page="reports">▥ <span>التقارير</span></button>
   <button class="nav" data-page="settings">⚙ <span>الإعدادات والنسخ</span></button>
 </aside>
@@ -31,4 +30,11 @@
 <div id="modal" class="modal hidden"><div class="dialog"><div class="dialog-head"><h2 id="modalTitle"></h2><button class="icon-btn" id="closeModal">✕</button></div><div id="modalBody"></div></div></div>
 <div id="toast" class="toast"></div>
 <script src="app.js"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+</script>
 </body></html>
