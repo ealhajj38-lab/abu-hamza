@@ -47,7 +47,11 @@ function openDB(){
       });
     };
 
-    request.onsuccess=()=>resolve(request.result);
+    request.onsuccess=()=>{
+      const database=request.result;
+      database.onversionchange=()=>database.close();
+      resolve(database);
+    };
     request.onerror=()=>reject(request.error);
   });
 }
@@ -601,12 +605,11 @@ async function render(){
 
           <hr>
 
-          <button class="btn" onclick="backup()">تصدير نسخة احتياطية</button>
+          <button class="btn" onclick="backupData()">تصدير نسخة احتياطية</button>
 
-          <label class="btn light">
+          <button type="button" class="btn light" onclick="restoreBackup()">
             استعادة نسخة
-            <input hidden type="file" accept="application/json" onchange="restore(event)">
-          </label>
+          </button>
         </div>
       `;
 
@@ -1048,7 +1051,7 @@ window.invoiceForm=async(store,editId=null)=>{
       */
       if(old){
         for(const line of old.lines||[]){
-          const product=productMap.get(line.productId);
+          const product=productMap.get(Number(line.productId));
 
           if(product){
             product.qty+=isSale
@@ -1167,7 +1170,7 @@ window.invoiceForm=async(store,editId=null)=>{
         تطبيق حركة المخزون.
       */
       for(const line of currentLines){
-        const product=productMap.get(line.productId);
+        const product=productMap.get(Number(line.productId));
 
         product.qty+=isSale
           ?-line.qty
@@ -1810,7 +1813,7 @@ window.accountFor=async(kind,id)=>{
 
   const rows=await ledger(kind,id);
 
-  showLedger(person,rows);
+  showLedger(person,rows,kind);
 };
 
 
@@ -1830,7 +1833,7 @@ window.showAccount=async()=>{
 
   const rows=await ledger(kind,id);
 
-  $('#accountResult').innerHTML=ledgerHTML(person,rows);
+  $('#accountResult').innerHTML=ledgerHTML(person,rows,kind);
 };
 
 
@@ -1838,7 +1841,7 @@ window.showAccount=async()=>{
    عرض كشف الحساب
 ===================================== */
 
-function ledgerHTML(person,rows){
+function ledgerHTML(person,rows,kind='customers'){
 
   const balances={};
 
@@ -1850,9 +1853,10 @@ function ledgerHTML(person,rows){
 
     balances[row.currency]=balance;
 
-    const direction=
-      balance>0?'مدين':
-      balance<0?'دائن':'متوازن';
+    const direction=balance===0?'متوازن':
+      kind==='suppliers'
+        ?(balance>0?'دائن':'مدين')
+        :(balance>0?'مدين':'دائن');
 
     const documentStore=
       row.type.includes('بيع')?'sales':
@@ -1867,8 +1871,8 @@ function ledgerHTML(person,rows){
         <td>${row.type} #${row.id}</td>
         <td>${row.accountName||'—'}</td>
         <td>${row.currency}</td>
-        <td>${money(row.plus,row.currency)}</td>
-        <td>${money(row.minus,row.currency)}</td>
+        <td>${money(kind==='suppliers'?row.minus:row.plus,row.currency)}</td>
+        <td>${money(kind==='suppliers'?row.plus:row.minus,row.currency)}</td>
         <td>
           ${money(Math.abs(balance),row.currency)}
           ${direction}
@@ -1892,7 +1896,10 @@ function ledgerHTML(person,rows){
       <span class="pill">
         ${currency[1]}:
         ${money(Math.abs(balance),currency[0])}
-        ${balance>0?'مدين':balance<0?'دائن':'متوازن'}
+        ${balance===0?'متوازن':
+          kind==='suppliers'
+            ?(balance>0?'دائن':'مدين')
+            :(balance>0?'مدين':'دائن')}
       </span>
     `;
 
@@ -1921,11 +1928,11 @@ function ledgerHTML(person,rows){
 }
 
 
-function showLedger(person,rows){
+function showLedger(person,rows,kind='customers'){
 
   $('#modalTitle').textContent='كشف حساب '+person.name;
 
-  $('#modalBody').innerHTML=ledgerHTML(person,rows);
+  $('#modalBody').innerHTML=ledgerHTML(person,rows,kind);
 
   $('#modal').classList.remove('hidden');
 
@@ -1934,13 +1941,13 @@ function showLedger(person,rows){
   };
 
   window.printLedgerFromPage=()=>{
-    printLedger(person.name,rows);
+    printLedger(person.name,rows,kind);
   };
 }/* =====================================
    طباعة كشف الحساب
 ===================================== */
 
-window.printLedger=(personName,rows)=>{
+window.printLedger=(personName,rows,kind='customers')=>{
 
   const balances={};
 
@@ -1973,7 +1980,10 @@ window.printLedger=(personName,rows)=>{
     <p>
       <strong>${esc(currency)}:</strong>
       ${money(Math.abs(balance),currency)}
-      ${balance>0?'مدين':balance<0?'دائن':'متوازن'}
+      ${balance===0?'متوازن':
+        kind==='suppliers'
+          ?(balance>0?'دائن':'مدين')
+          :(balance>0?'مدين':'دائن')}
     </p>
   `).join('');
 
@@ -2063,7 +2073,7 @@ window.printDoc=async(store,id)=>{
 
   if(isSale||isPurchase){
 
-    lines=(record.items||[]).map(item=>`
+    lines=(record.lines||[]).map(item=>`
       <tr>
         <td>${esc(item.code||'')}</td>
         <td>${esc(item.name||'')}</td>
@@ -2231,20 +2241,35 @@ window.removeInvoice=async(store,id)=>{
 
   const products=await all('products');
 
-  for(const item of invoice.items||[]){
+  // جهّز التغييرات أولاً حتى لا نحذف الفاتورة إذا تعذر عكس المخزون.
+  const changes=[];
+
+  for(const line of invoice.lines||[]){
 
     const product=products.find(
-      p=>p.id===item.productId
+      p=>Number(p.id)===Number(line.productId)
     );
 
     if(!product)continue;
 
-    if(store==='sales'){
-      product.stock=num(product.stock)+num(item.qty);
-    }else{
-      product.stock=num(product.stock)-num(item.qty);
+    const currentQty=num(product.qty);
+    const nextQty=store==='sales'
+      ?currentQty+num(line.qty)
+      :currentQty-num(line.qty);
+
+    // لا نحذف فاتورة شراء إذا كان ذلك سيجعل المخزون سالباً.
+    if(store==='purchases'&&nextQty<0){
+      throw new Error(
+        'لا يمكن حذف فاتورة الشراء؛ الكمية الموجودة من الصنف '+
+        product.name+' أقل من كمية الفاتورة. راجع فواتير البيع أولاً.'
+      );
     }
 
+    product.qty=nextQty;
+    changes.push(product);
+  }
+
+  for(const product of changes){
     await put('products',product);
   }
 
@@ -2272,7 +2297,7 @@ window.removeProduct=async id=>{
   const purchases=await all('purchases');
 
   const used=[...sales,...purchases].some(invoice=>
-    (invoice.items||[]).some(item=>
+    (invoice.lines||[]).some(item=>
       item.productId===Number(id)
     )
   );
@@ -2304,32 +2329,39 @@ window.removePerson=async(kind,id)=>{
 
   if(!person)return;
 
-  const store=kind==='customers'?'sales':'purchases';
+  if(kind==='employees'){
+    const payments=await all('payments');
+    const hasAdvance=payments.some(
+      item=>Number(item.partyId)===Number(id)&&item.partyType==='employees'
+    );
+    if(hasAdvance){
+      toast('لا يمكن حذف موظف لديه سلف أو حركات مسجلة');
+      return;
+    }
+  }else{
+    const store=kind==='customers'?'sales':'purchases';
+    const invoices=await all(store);
 
-  const invoices=await all(store);
+    const used=invoices.some(
+      invoice=>Number(invoice.partyId)===Number(id)
+    );
 
-  const used=invoices.some(
-    invoice=>invoice.partyId===Number(id)
-  );
+    if(used){
+      toast('لا يمكن حذف طرف لديه فواتير مسجلة');
+      return;
+    }
 
-  if(used){
-    toast('لا يمكن حذف طرف لديه فواتير مسجلة');
-    return;
-  }
+    const voucherStore=kind==='customers'?'receipts':'payments';
+    const vouchers=await all(voucherStore);
 
-  const voucherStore=kind==='customers'
-    ?'receipts'
-    :'payments';
+    const hasVoucher=vouchers.some(
+      item=>Number(item.partyId)===Number(id)&&item.partyType!=='employees'
+    );
 
-  const vouchers=await all(voucherStore);
-
-  const hasVoucher=vouchers.some(
-    item=>item.partyId===Number(id)
-  );
-
-  if(hasVoucher){
-    toast('لا يمكن حذف طرف لديه سندات مسجلة');
-    return;
+    if(hasVoucher){
+      toast('لا يمكن حذف طرف لديه سندات مسجلة');
+      return;
+    }
   }
 
   if(!confirm(`هل تريد حذف ${person.name}؟`))return;
@@ -3135,7 +3167,7 @@ window.showEmployeeLedger=async id=>{
 
   const rows=await ledger('employees',employee.id);
 
-  showLedger(employee,rows);
+  showLedger(employee,rows,'employees');
 };
 
 
@@ -3225,6 +3257,9 @@ window.addEventListener('load',async()=>{
 
   try{
 
+    // يجب فتح قاعدة البيانات قبل أي قراءة أو كتابة.
+    db=await openDB();
+
     await render();
 
     if($('#cashBalances')){
@@ -3235,7 +3270,10 @@ window.addEventListener('load',async()=>{
 
     console.error('App startup error:',error);
 
-    toast('حدث خطأ أثناء تشغيل النظام');
+    const message=error?.message||'خطأ غير معروف';
+    toast('تعذر تشغيل النظام: '+message);
+
+    alert('تعذر تشغيل النظام: '+message);
 
   }
 
