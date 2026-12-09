@@ -1713,6 +1713,9 @@ window.showAccount=async()=>{
 
   const rows=await ledger(kind,id);
 
+  // اربط زر الطباعة بكشف الحساب المعروض في صفحة الاستعلام.
+  window.printLedgerFromPage=()=>printLedger(person.name,rows,kind);
+
   $('#accountResult').innerHTML=ledgerHTML(person,rows,kind);
 };
 
@@ -1870,6 +1873,14 @@ function showLedger(person,rows,kind='customers'){
 
 window.printLedger=async(personName,rows,kind='customers')=>{
 
+  // افتح نافذة الطباعة مباشرة من ضغطة المستخدم قبل أي await،
+  // حتى لا يمنع المتصفح النافذة باعتبارها منبثقة تلقائياً.
+  const win=window.open('','_blank');
+  if(!win){
+    toast('اسمح بفتح النوافذ المنبثقة لهذا الموقع ثم أعد الطباعة');
+    return;
+  }
+
   const balances={};
 
   const body=rows.map(row=>{
@@ -1908,7 +1919,9 @@ window.printLedger=async(personName,rows,kind='customers')=>{
     </p>
   `).join('');
 
-  const orgHeader=await organizationPrintHeader();
+  let orgHeader='';
+  try{orgHeader=await organizationPrintHeader();}
+  catch(error){console.error('تعذر تحميل ترويسة المؤسسة للطباعة',error);}
   const html=`
     <html dir="rtl">
     <head>
@@ -1942,13 +1955,6 @@ window.printLedger=async(personName,rows,kind='customers')=>{
     </body>
     </html>
   `;
-
-  const win=window.open('','_blank');
-
-  if(!win){
-    toast('اسمح بفتح النوافذ المنبثقة للطباعة');
-    return;
-  }
 
   win.document.write(html);
   win.document.close();
