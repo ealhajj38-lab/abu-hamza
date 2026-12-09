@@ -917,3 +917,8 @@ tbody tr:hover{
 .auth-card .btn{width:100%;margin-top:12px;min-height:46px}
 #loginMessage{font-size:12px;color:#a12d2d;text-align:center;min-height:18px}
 body.auth-locked .topbar,body.auth-locked .shell{visibility:hidden}
+
+/* Update v14: visible password change section */
+#changePasswordForm { display:block; }
+#changePasswordForm .form-grid { margin-bottom:12px; }
+#passwordChangeMessage { display:block; margin-top:10px; font-weight:700; color:#176044; min-height:1.4em; }
