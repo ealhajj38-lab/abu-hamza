@@ -982,12 +982,17 @@ window.productForm=async id=>{
       if(!code)throw Error('رقم الصنف مطلوب');
       if(!name)throw Error('اسم الصنف مطلوب');
 
-      const duplicate=products.some(product=>
-        String(product.code||'').toLowerCase()===code.toLowerCase()
+      // عند تعديل صنف قائم والسماح ببقاء رقمه كما هو، لا نعتبره تكراراً.
+      // نفحص التكرار فقط إذا غيّر المستخدم رقم الصنف إلى رقم آخر.
+      const oldCode=String(old?.code||'').trim().toLowerCase();
+      const newCode=code.trim().toLowerCase();
+      const codeChanged=!id || newCode!==oldCode;
+      const duplicate=codeChanged && products.some(product=>
+        String(product.code||'').trim().toLowerCase()===newCode
         &&Number(product.id)!==Number(id)
       );
 
-      if(duplicate)throw Error('رقم الصنف موجود مسبقاً');
+      if(duplicate)throw Error('رقم الصنف مستخدم في صنف آخر. غيّر الرقم أو افتح الصنف الصحيح للتعديل.');
 
       const data={
         ...old,
