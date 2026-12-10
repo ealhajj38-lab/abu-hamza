@@ -189,8 +189,17 @@ async function runCloudSync(){
     for(const row of remote){
       if(!stores.includes(row.store_name)||!row.record_id||pendingNow.has(row.record_id))continue;
       const map=await findMapByUid(row.store_name,row.record_id);
+      // Deletions are authoritative tombstones: apply them before timestamp
+      // comparison so clock skew or a previously newer local sync marker
+      // cannot leave a deleted record visible on another device.
+      if(row.data?.__deleted){
+        if(map){
+          await rawStoreDelete(row.store_name,map.localId);
+          await saveSyncMap(row.store_name,map.localId,row.record_id,row.updated_at||map.lastSyncedAt||null);
+        }
+        continue;
+      }
       if(map && map.lastSyncedAt && row.updated_at && new Date(row.updated_at)<=new Date(map.lastSyncedAt))continue;
-      if(row.data?.__deleted){if(map)await rawStoreDelete(row.store_name,map.localId);continue;}
       if(!row.data||typeof row.data!=='object')continue;
       if(map){await rawStorePut(row.store_name,{...row.data,id:map.localId});await saveSyncMap(row.store_name,map.localId,row.record_id,row.updated_at||null);}
       else{const newId=await rawStoreAdd(row.store_name,row.data);await saveSyncMap(row.store_name,newId,row.record_id,row.updated_at||null);}
@@ -323,12 +332,22 @@ async function getSettings(){
 async function saveSettings(data){
   const settings=await all('settings');
   const old=settings.find(x=>x.key==='main');
-
+  let result;
   if(old){
-    return put('settings',{...old,...data,key:'main'});
+    result=await put('settings',{...old,...data,key:'main'});
+  }else{
+    result=await add('settings',{...data,key:'main'});
   }
 
-  return add('settings',{...data,key:'main'});
+  // إعدادات المؤسسة جزء من المزامنة السحابية مثل بقية السجلات:
+  // يشمل ذلك سياسة الإرجاع وصورة أسفل الفاتورة والشعار بصيغتها المحفوظة.
+  // نفّذ محاولة فورية بعد الحفظ، مع إبقاء إعادة المحاولة المجدولة عند تعذر الاتصال.
+  scheduleCloudSync();
+  if(navigator.onLine && authReady && supabaseClient && !syncRunning){
+    try { await runCloudSync(); }
+    catch(error){ console.warn('Settings cloud sync will retry:',error); }
+  }
+  return result;
 }
 
 async function organizationPrintHeader(){
