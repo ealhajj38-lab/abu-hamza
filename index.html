@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=16">
 <title>أبو حمزة | الإدارة والحسابات</title>
 </head>
 <body>
@@ -97,7 +97,7 @@
 
 <script src="config.js?v=14"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js"></script>
-<script src="app.js?v=14"></script>
+<script src="app.js?v=16"></script>
 
 <script>
 (function(){
@@ -126,7 +126,7 @@
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js?v=14', {updateViaCache:'none'}).then(reg => reg.update()).catch(error => console.warn('Service worker registration failed:', error));
+    navigator.serviceWorker.register('./sw.js?v=16', {updateViaCache:'none'}).then(reg => reg.update()).catch(error => console.warn('Service worker registration failed:', error));
   });
 }
 </script>

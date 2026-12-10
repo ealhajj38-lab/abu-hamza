@@ -301,11 +301,22 @@ function printBaseStyles(extra=''){
     *{box-sizing:border-box}body{font-family:Arial,Tahoma,sans-serif;color:#171717;direction:rtl;margin:0;padding:18px;font-size:13px}
     .org-header{display:flex;align-items:center;justify-content:center;gap:12px;text-align:center;border-bottom:1px solid #777;padding-bottom:10px;margin-bottom:12px}
     .org-logo{width:100%;max-width:100%;max-height:150px;height:auto;object-fit:contain;display:block;margin:0 auto 8px}.org-details h2{margin:0 0 5px;font-size:18px}.org-details div{margin:2px 0}
-    h1,h2,h3{text-align:center}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border:1px solid #777;padding:6px;text-align:center}th{background:#eee}
+    h1,h2,h3{text-align:center}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{border:1px solid #777;padding:6px;text-align:center}th{background:#eee}.invoice-items th,.invoice-items td{border:1.5px solid #333!important}
     .summary{border:1px solid #777;padding:9px;margin-top:12px}.muted{color:#555}.center{text-align:center}
+    .decorative-barcode-wrap{width:100%;margin:10px 0 0;page-break-inside:avoid}
+    .decorative-barcode{display:block;width:100%;height:18mm;max-width:100%}
+    .invoice-footer-image{display:block;width:100%;height:18mm;object-fit:contain;margin:8px auto 0;page-break-inside:avoid}
     @media print{button{display:none!important}body{padding:0}}
     ${extra}
   </style>`;
+}
+
+function decorativeInvoiceBarcodeSvg(){
+  // زخرفة ثابتة لا تتغير بين الفواتير، وليست رمزاً قابلاً للمسح.
+  const widths=[3,1,2,1,1,3,1,2,2,1,3,1,1,2,1,3,2,1,1,2,3,1,2,1,1,3,2,1,3,1,1,2,2,1,3,1,2,1,1,3,1,2,3,1,1,2,1,3,2,1,1,3,1,2,2,1,3,1,2,1,1,3,2,1,1,2,3,1,2,1,3,1,1,2,2,1,3,1,2,1,1,3,2,1,3,1,1,2,1,3,2,1,1,2,3,1,2,1,1,3,2,1,3,1,1,2,2,1,3,1,2,1,1,3,1,2,3,1,1,2,1,3,2,1,1,3,1,2,2,1,3,1,2,1,1,3,2,1,1,2,3,1,2,1,3,1,1,2,2,1,3,1,2,1,1,3,2,1,3,1,1,2,1,3,2,1,1,2,3,1,2,1,1,3,2,1,3,1,1,2,2,1,3,1,2,1,1,3,1,2,3,1,1,2,1,3,2,1,1,3,1,2,2,1,3,1,2,1,1,3,2,1];
+  let x=8;const bars=[];
+  for(let i=0;i<widths.length;i++){const w=widths[i];if(i%2===0){bars.push(`<rect x="${x}" y="0" width="${w}" height="28"/>`);bars.push(`<rect x="${x}" y="40" width="${w}" height="28"/>`);}x+=w+1;}
+  return `<svg class="decorative-barcode" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 68" preserveAspectRatio="none" aria-hidden="true"><g fill="#111">${bars.join('')}</g></svg>`;
 }
 
 function code39Svg(value){
@@ -660,6 +671,7 @@ async function render(){
         <h3>معلومات المؤسسة</h3>
         <form id="orgSettings">
           <div class="field"><label>شعار المؤسسة أو الصورة</label><input type="file" name="logoFile" accept="image/*"><small class="hint">${settings.logo?'تم حفظ شعار. اختر صورة جديدة لاستبداله.':'لم يتم رفع شعار بعد.'}</small>${settings.logo?`<img src="${settings.logo}" style="display:block;max-width:130px;max-height:90px;object-fit:contain;margin-top:8px">`:''}</div>
+          <div class="field"><label>صورة أسفل الفاتورة (باركود أو إعلان أو أي صورة)</label><input type="file" name="invoiceFooterImageFile" accept="image/*"><small class="hint">${settings.invoiceFooterImage?'تم حفظ صورة أسفل الفاتورة. اختر صورة جديدة لاستبدالها.':'لم يتم رفع صورة أسفل الفاتورة بعد.'} ستظهر بعرض الفاتورة في نهاية الطباعة.</small>${settings.invoiceFooterImage?`<img src="${settings.invoiceFooterImage}" style="display:block;width:100%;max-width:420px;height:55px;object-fit:contain;margin-top:8px;border:1px solid #ddd">`:''}</div>
           ${field('اسم المؤسسة','orgName','text',settings.orgName||'')}
           ${field('الرقم الضريبي','taxNo','text',settings.taxNo||'')}
           ${field('السجل التجاري','commercialNo','text',settings.commercialNo||'')}
@@ -693,14 +705,20 @@ async function render(){
         <button type="button" class="btn light" onclick="restoreBackup()">استعادة نسخة</button>
       </div>`;
     $('#orgSettings').onsubmit=async event=>{
-      event.preventDefault();const form=new FormData(event.target);let logo=settings.logo||'';
+      event.preventDefault();const form=new FormData(event.target);let logo=settings.logo||'',invoiceFooterImage=settings.invoiceFooterImage||'';
       const file=form.get('logoFile');
       if(file&&file.size){
-        if(!file.type.startsWith('image/')){alert('اختر ملف صورة صالحاً');return;}
+        if(!file.type.startsWith('image/')){alert('اختر ملف شعار صالحاً');return;}
         if(file.size>2*1024*1024){alert('حجم الشعار يجب ألا يتجاوز 2 ميجابايت');return;}
-        logo=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('تعذر قراءة الصورة'));reader.readAsDataURL(file);});
+        logo=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('تعذر قراءة الشعار'));reader.readAsDataURL(file);});
       }
-      await saveSettings({logo,orgName:form.get('orgName').trim(),taxNo:form.get('taxNo').trim(),commercialNo:form.get('commercialNo').trim(),orgAddress:form.get('orgAddress').trim(),invoiceNotes:form.get('invoiceNotes')});
+      const footerFile=form.get('invoiceFooterImageFile');
+      if(footerFile&&footerFile.size){
+        if(!footerFile.type.startsWith('image/')){alert('اختر صورة صالحة أسفل الفاتورة');return;}
+        if(footerFile.size>2*1024*1024){alert('حجم صورة أسفل الفاتورة يجب ألا يتجاوز 2 ميجابايت');return;}
+        invoiceFooterImage=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('تعذر قراءة صورة أسفل الفاتورة'));reader.readAsDataURL(footerFile);});
+      }
+      await saveSettings({logo,invoiceFooterImage,orgName:form.get('orgName').trim(),taxNo:form.get('taxNo').trim(),commercialNo:form.get('commercialNo').trim(),orgAddress:form.get('orgAddress').trim(),invoiceNotes:form.get('invoiceNotes')});
       toast('تم حفظ معلومات المؤسسة');await render();
     };
     $('#taxSettings').onsubmit=async event=>{event.preventDefault();const form=new FormData(event.target);await saveSettings({taxEnabled:form.get('taxEnabled')==='true',taxRate:num(form.get('taxRate')),taxMode:form.get('taxMode')});toast('تم حفظ إعدادات الضريبة');};
@@ -2046,24 +2064,33 @@ window.printDoc=async(store,id)=>{
   const title=isSale?'فاتورة ضريبية مبسطة':isPurchase?'فاتورة شراء':isReceipt?'سند قبض':isPayment?'سند صرف':isExpense?'سند مصروف':isTransfer?'سند تحويل':'مستند';
   const orgHeader=await organizationPrintHeader();
   const lines=(record.lines||[]).map(item=>{
-    const gross=num(item.qty)*num(item.price);let lineTax=0;
+    const raw=num(item.qty)*num(item.price);let beforeTax=raw,lineTax=0,lineTotal=raw;
     if(record.taxEnabled&&num(record.taxRate)>0){
-      lineTax=record.taxMode==='inclusive'?gross-(gross/(1+num(record.taxRate)/100)):gross*num(record.taxRate)/100;
+      const rate=num(record.taxRate)/100;
+      if(record.taxMode==='inclusive'){
+        beforeTax=raw/(1+rate);lineTax=raw-beforeTax;lineTotal=raw;
+      }else{
+        beforeTax=raw;lineTax=raw*rate;lineTotal=raw+lineTax;
+      }
     }
-    return `<tr><td>${esc(westernDigits(item.code||''))}</td><td>${esc(item.name||'')}</td><td>${westernDigits(item.qty)}</td><td>${printAmount(item.price)}</td><td>${printAmount(lineTax)}</td><td>${printAmount(gross)}</td></tr>`;
+    return isSale
+      ? `<tr><td>${esc(item.name||'')}</td><td>${westernDigits(item.qty)}</td><td>${printAmount(beforeTax)}</td><td>${printAmount(lineTax)}</td><td>${printAmount(lineTotal)}</td></tr>`
+      : `<tr><td>${esc(westernDigits(item.code||''))}</td><td>${esc(item.name||'')}</td><td>${westernDigits(item.qty)}</td><td>${printAmount(item.price)}</td><td>${printAmount(lineTax)}</td><td>${printAmount(lineTotal)}</td></tr>`;
   }).join('');
   const paid=isSale?invoicePaid(record):0,remaining=isSale?Math.max(0,num(record.total)-paid):0;
   const partyName=record.partyName||record.customerName||record.supplierName||'';
   const isThermal=isSale||isReceipt||isPayment||isTransfer;
   const paymentDetails=isSale?(record.payments||[]).map(p=>`<tr><td>${esc(p.accountName||'')}</td><td>${printAmount(p.amount)}</td></tr>`).join(''):'';
-  const invoiceNotes=isSale?(await getSettings()).invoiceNotes||'':'';
+  const printSettings=await getSettings();
+  const invoiceNotes=isSale?printSettings.invoiceNotes||'':'';
+  const invoiceFooterImage=(isSale||isPurchase)?printSettings.invoiceFooterImage||'':'';
   const barcode=isSale?code39Svg(record.id):'';
   const detailBlock=isSale||isPurchase?`<div class="info"><div>الطرف: ${esc(partyName||'—')}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:isTransfer?`<div class="info"><div>رقم التحويل: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>من حساب: ${esc(record.fromAccountName)}</div><div>إلى حساب: ${esc(record.toAccountName)}</div><div>العملة: ${esc(record.currency)}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.note||'—')}</div></div>`:`<div class="info"><div>رقم السند: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>الطرف: ${esc(partyName||'—')}</div><div>الحساب المالي: ${esc(record.accountName||'—')}</div><div>العملة: ${esc(record.currency||'')}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.title||record.note||'—')}</div></div>`;
-  const itemBlock=isSale||isPurchase?`<table><thead><tr><th>رقم الصنف</th><th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${printAmount(record.subtotal)}</div><div>الضريبة (${westernDigits(record.taxRate||0)}%): ${printAmount(record.tax)}</div><h3>الإجمالي مع الضريبة: ${printAmount(record.total)}</h3>${isSale?`<div>المدفوع: ${printAmount(paid)}</div><div>المتبقي: ${printAmount(remaining)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
+  const itemBlock=isSale||isPurchase?`<table class="invoice-items"><thead><tr>${isSale?'':'<th>رقم الصنف</th>'}<th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${printAmount(record.subtotal)}</div><div>الضريبة (${westernDigits(record.taxRate||0)}%): ${printAmount(record.tax)}</div><h3>الإجمالي مع الضريبة: ${printAmount(record.total)}</h3>${isSale?`<div>المدفوع: ${printAmount(paid)}</div><div>المتبقي: ${printAmount(remaining)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
   const notesBlock=isSale&&invoiceNotes.trim()?`<div class="invoice-notes"><b>ملاحظات وشروط الاستبدال والاسترجاع</b>${invoiceNotes.split(/\r?\n/).filter(Boolean).map(line=>`<div>${esc(line)}</div>`).join('')}</div>`:'';
-  const thermalCss='@page{size:80mm auto;margin:3mm}body{width:74mm;margin:0 auto;padding:0;font-size:11px}.org-header{display:block;text-align:center;border:0;margin-bottom:6px}.org-logo{width:100%;max-width:100%;max-height:110px;height:auto;object-fit:contain;display:block;margin:0 auto 6px}.org-details h2{font-size:14px}.org-details div{font-size:10px}.info{margin:6px 0;padding:5px;border:1px dashed #555}.info div{margin:3px 0}h1{font-size:16px;margin:7px 0}.barcode{display:block;margin:5px auto;max-width:100%;height:48px}table{font-size:9px;margin:7px 0}th,td{padding:3px 2px}.total{padding:6px;margin-top:7px}.total h3{font-size:14px}.invoice-notes{border-top:1px dashed #555;padding-top:6px;margin-top:8px;font-size:9px;line-height:1.5}.footer{text-align:center;margin:10px 0;font-size:10px}';
+  const thermalCss='@page{size:80mm auto;margin:3mm}body{width:74mm;margin:0 auto;padding:0;font-size:11px}.org-header{display:block;text-align:center;border:0;margin-bottom:6px}.org-logo{width:100%;max-width:100%;max-height:110px;height:auto;object-fit:contain;display:block;margin:0 auto 6px}.org-details h2{font-size:14px}.org-details div{font-size:10px}.info{margin:6px 0;padding:5px;border:1px dashed #555}.info div{margin:3px 0}h1{font-size:16px;margin:7px 0}.barcode{display:block;margin:5px auto;max-width:100%;height:48px}table{font-size:9px;margin:7px 0}th,td{padding:3px 2px}.total{padding:6px;margin-top:7px}.total h3{font-size:14px}.invoice-notes{border-top:1px dashed #555;padding-top:6px;margin-top:8px;font-size:9px;line-height:1.5}.footer{text-align:center;margin:10px 0;font-size:10px}.decorative-barcode-wrap{margin:7px 0 0}.decorative-barcode{height:12mm}.invoice-items th,.invoice-items td{border:1.2px solid #222!important;padding:3px 2px}.invoice-footer-image{height:12mm}';
   const css=isThermal?thermalCss:'@page{size:A4;margin:12mm}';
-  const html=`<html dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>${printBaseStyles(css)}</head><body>${orgHeader}<h1>${title}</h1>${isSale?`<div class="center">${barcode}<div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:''}${detailBlock}${itemBlock}${notesBlock}<div class="footer"><p>شكراً لتعاملكم معنا</p><p>تاريخ الطباعة: ${westernDigits(today())}</p></div></body></html>`;
+  const html=`<html dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>${printBaseStyles(css)}</head><body>${orgHeader}<h1>${title}</h1>${isSale?`<div class="center">${barcode}<div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:''}${detailBlock}${itemBlock}${notesBlock}<div class="footer"><p>شكراً لتعاملكم معنا</p><p>تاريخ الطباعة: ${westernDigits(today())}</p></div>${(isSale||isPurchase)&&invoiceFooterImage?`<div class="decorative-barcode-wrap"><img class="invoice-footer-image" src="${invoiceFooterImage}" alt="صورة أسفل الفاتورة"></div>`:''}</body></html>`;
   openPrintWindow(html);
 };
 
