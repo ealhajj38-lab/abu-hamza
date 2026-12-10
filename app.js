@@ -2014,7 +2014,7 @@ async function ledger(kind,id){
       });
 
     payments.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='suppliers')).forEach(record=>rows.push({type:'سند صرف',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
-    receipts.filter(x=>x.partyId===id&&x.partyType==='suppliers').forEach(record=>rows.push({type:'سند قبض من المورد',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
+    receipts.filter(x=>x.partyId===id&&x.partyType==='suppliers').forEach(record=>rows.push({type:'سند قبض من المورد',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
 
   }else if(kind==='employees'){
 
