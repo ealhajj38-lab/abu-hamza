@@ -1638,7 +1638,59 @@ window.invoiceForm=async(store,editId=null)=>{
     }
 
     if(!results.length){
-      box.innerHTML='<p class="hint">لا توجد أصناف مطابقة</p>';
+      if(!isSale){
+        const suggestedCode=event.target.value.trim();
+        box.innerHTML=`
+          <div class="panel" style="margin:8px 0;padding:12px">
+            <p class="hint" style="margin-top:0">لا يوجد صنف بهذا الرقم أو الاسم.</p>
+            <button type="button" class="btn light" id="quickAddPurchaseProduct">＋ إضافة صنف جديد داخل الفاتورة</button>
+            <div id="quickAddPurchaseFields" hidden style="margin-top:12px">
+              <div class="form-grid">
+                <div class="field"><label>رقم الصنف</label><input id="quickProductCode" value="${esc(suggestedCode)}" required></div>
+                <div class="field"><label>اسم الصنف</label><input id="quickProductName" required></div>
+                <div class="field"><label>تكلفة الشراء</label><input id="quickProductCost" type="number" min="0" step="any" value="0" required></div>
+                <div class="field"><label>سعر البيع</label><input id="quickProductPrice" type="number" min="0" step="any" value="0" required></div>
+                <div class="field"><label>الكمية في فاتورة الشراء</label><input id="quickProductQty" type="number" min="0.001" step="any" value="1" required></div>
+              </div>
+              <button type="button" class="btn" id="saveQuickPurchaseProduct">حفظ الصنف وإضافته للفاتورة</button>
+            </div>
+          </div>`;
+        $('#quickAddPurchaseProduct').onclick=()=>{
+          $('#quickAddPurchaseFields').hidden=false;
+          $('#quickProductName').focus();
+        };
+        $('#saveQuickPurchaseProduct').onclick=async()=>{
+          const saveButton=$('#saveQuickPurchaseProduct');
+          const code=$('#quickProductCode').value.trim();
+          const name=$('#quickProductName').value.trim();
+          const cost=num($('#quickProductCost').value);
+          const price=num($('#quickProductPrice').value);
+          const qty=num($('#quickProductQty').value);
+          if(!code||!name){alert('أدخل رقم الصنف واسمه.');return;}
+          if(cost<0||price<0||qty<=0){alert('تحقق من التكلفة وسعر البيع والكمية.');return;}
+          const latest=await all('products');
+          const duplicate=latest.find(p=>String(p.code||'').trim().toLowerCase()===code.toLowerCase());
+          if(duplicate){
+            alert('رقم الصنف موجود مسبقاً. تم العثور على الصنف؛ اختره من نتائج البحث.');
+            return;
+          }
+          saveButton.disabled=true;
+          try{
+            const product={code,name,qty:0,cost,price,currency:form.elements.currency.value||'SAR',createdAt:new Date().toISOString()};
+            product.id=await add('products',product);
+            products.push(product);
+            addLineToUI({productId:product.id,qty,price:cost});
+            $('#lineSearch').value='';
+            $('#searchResults').innerHTML='';
+            toast('تمت إضافة الصنف إلى المخزون والفاتورة');
+          }catch(error){
+            saveButton.disabled=false;
+            alert(error.message||'تعذرت إضافة الصنف');
+          }
+        };
+      }else{
+        box.innerHTML='<p class="hint">لا توجد أصناف مطابقة</p>';
+      }
       return;
     }
 
