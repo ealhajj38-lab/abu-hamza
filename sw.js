@@ -1,5 +1,5 @@
 /* أبو حمزة - Service Worker */
-const CACHE = 'abu-hamza-v16';
+const CACHE = 'abu-hamza-v17';
 
 const CORE_ASSETS = [
   './',
@@ -14,7 +14,8 @@ const OPTIONAL_ASSETS = [
   './icon-192.png',
   './icon-512.png',
   './icon.svg',
-  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js'
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js',
+  'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'
 ];
 
 self.addEventListener('install', event => {

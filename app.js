@@ -519,8 +519,12 @@ async function render(){
     const products=await all('products');
 
     root.innerHTML=
-      head('المخزون','＋ إضافة صنف','productForm()')+
+      head('المخزون')+
       `
+        <div class="inventory-actions">
+          <button class="btn" onclick="productForm()">＋ إضافة صنف</button>
+          <button class="btn light" onclick="openInventoryImport()">⇧ استيراد من Excel</button>
+        </div>
         <div class="field">
           <label>البحث برقم الصنف أو اسمه</label>
           <input id="productSearch" placeholder="اكتب رقم الصنف أو الاسم">
@@ -946,6 +950,97 @@ window.productForm=async id=>{
   }
 };
 
+
+/* =====================================
+   استيراد المخزون من Excel
+   ترتيب الأعمدة: رقم الصنف، اسم الصنف، الكمية، التكلفة، سعر البيع
+===================================== */
+window.openInventoryImport=()=>{
+  modal('استيراد المخزون من Excel', `
+    <div class="import-help">
+      <p><b>ترتيب الأعمدة المطلوب:</b> رقم الصنف، اسم الصنف، الكمية، التكلفة، سعر البيع.</p>
+      <p>يمكن أن يحتوي الصف الأول على أسماء الأعمدة. عند وجود رقم صنف مسجل مسبقاً سيتم تحديث بياناته وكميته وأسعاره.</p>
+    </div>
+    <div class="field">
+      <label>اختر ملف Excel</label>
+      <input id="inventoryExcelFile" type="file" accept=".xlsx,.xls,.csv">
+    </div>
+    <div id="inventoryImportPreview"></div>
+    <div class="import-actions">
+      <button type="button" class="btn" id="confirmInventoryImport" disabled>استيراد الأصناف</button>
+    </div>
+  `, async()=>{});
+  const input=$('#inventoryExcelFile');
+  const preview=$('#inventoryImportPreview');
+  const confirmButton=$('#confirmInventoryImport');
+  let prepared=[];
+  input.addEventListener('change',async()=>{
+    prepared=[]; confirmButton.disabled=true; preview.innerHTML='';
+    const file=input.files?.[0]; if(!file)return;
+    try{
+      if(!window.XLSX)throw new Error('مكتبة قراءة Excel لم تُحمّل. تأكد من الاتصال بالإنترنت ثم أعد المحاولة.');
+      const buffer=await file.arrayBuffer();
+      const workbook=XLSX.read(buffer,{type:'array',cellDates:false});
+      const sheet=workbook.Sheets[workbook.SheetNames[0]];
+      const rows=XLSX.utils.sheet_to_json(sheet,{header:1,defval:'',raw:false});
+      if(!rows.length)throw new Error('الملف فارغ أو لا يحتوي على بيانات.');
+      const first=rows[0].map(v=>String(v??'').trim().toLowerCase()).join(' ');
+      const hasHeader=/رقم|كود|code|اسم|name|كمية|qty|تكلف|cost|بيع|price/.test(first);
+      const dataRows=rows.slice(hasHeader?1:0);
+      const seen=new Set(); const errors=[];
+      const cleanNumber=value=>{
+        let str=westernDigits(String(value??'')).trim().replace(/\s/g,'').replace(/,/g,'');
+        if(!str)return NaN;
+        const n=Number(str); return Number.isFinite(n)?n:NaN;
+      };
+      dataRows.forEach((row,index)=>{
+        const line=index+(hasHeader?2:1);
+        if(!row||row.every(v=>String(v??'').trim()===''))return;
+        const code=String(row[0]??'').trim();
+        const name=String(row[1]??'').trim();
+        const qty=cleanNumber(row[2]), cost=cleanNumber(row[3]), price=cleanNumber(row[4]);
+        let reason='';
+        if(!code)reason='رقم الصنف مفقود';
+        else if(!name)reason='اسم الصنف مفقود';
+        else if(!Number.isFinite(qty)||!Number.isFinite(cost)||!Number.isFinite(price))reason='الكمية أو التكلفة أو السعر غير رقم صحيح';
+        else if(qty<0||cost<0||price<0)reason='لا تقبل القيم السالبة';
+        else if(seen.has(code.toLowerCase()))reason='رقم الصنف مكرر داخل الملف';
+        if(reason){errors.push({line,reason});return;}
+        seen.add(code.toLowerCase());
+        prepared.push({code,name,qty,cost,price});
+      });
+      if(!prepared.length)throw new Error(errors.length?'لم توجد صفوف صالحة للاستيراد. راجع الأخطاء أدناه.':'لم يتم العثور على أصناف صالحة في الملف.');
+      const current=await all('products');
+      const existingCodes=new Set(current.map(p=>String(p.code||'').toLowerCase()));
+      const updates=prepared.filter(p=>existingCodes.has(p.code.toLowerCase())).length;
+      const additions=prepared.length-updates;
+      preview.innerHTML=`
+        <div class="import-summary"><b>جاهز للاستيراد:</b> ${prepared.length} صنف — ${additions} جديد — ${updates} سيتم تحديثه.</div>
+        <div class="import-preview-table"><table><thead><tr><th>رقم الصنف</th><th>اسم الصنف</th><th>الكمية</th><th>التكلفة</th><th>سعر البيع</th></tr></thead><tbody>${prepared.slice(0,12).map(p=>`<tr><td>${esc(p.code)}</td><td>${esc(p.name)}</td><td>${p.qty}</td><td>${p.cost}</td><td>${p.price}</td></tr>`).join('')}</tbody></table></div>
+        ${prepared.length>12?`<p class="muted">يتم عرض أول 12 صنفاً فقط في المعاينة.</p>`:''}
+        ${errors.length?`<div class="import-errors"><b>تم استبعاد ${errors.length} صف بسبب أخطاء:</b><ul>${errors.slice(0,8).map(e=>`<li>الصف ${e.line}: ${esc(e.reason)}</li>`).join('')}</ul>${errors.length>8?`<small>وأخطاء أخرى عددها ${errors.length-8}.</small>`:''}</div>`:''}
+      `;
+      confirmButton.disabled=false;
+    }catch(error){preview.innerHTML=`<p class="import-errors">${esc(error.message||'تعذر قراءة الملف')}</p>`;}
+  });
+  confirmButton.addEventListener('click',async()=>{
+    if(!prepared.length)return;
+    confirmButton.disabled=true;confirmButton.textContent='جارٍ الاستيراد...';
+    try{
+      const current=await all('products');
+      const byCode=new Map(current.map(p=>[String(p.code||'').toLowerCase(),p]));
+      let added=0,updated=0;
+      for(const item of prepared){
+        const old=byCode.get(item.code.toLowerCase());
+        const data={...(old||{}),code:item.code,name:item.name,qty:item.qty,cost:item.cost,price:item.price,currency:old?.currency||'SAR'};
+        if(old){await put('products',data);updated++;}
+        else{const id=await add('products',data);data.id=id;byCode.set(item.code.toLowerCase(),data);added++;}
+      }
+      $('#modal').classList.add('hidden');await render();
+      toast(`تم استيراد ${added} صنف جديد وتحديث ${updated} صنف`);
+    }catch(error){confirmButton.disabled=false;confirmButton.textContent='إعادة محاولة الاستيراد';alert(error.message||'حدث خطأ أثناء الاستيراد.');}
+  });
+};
 
 /* =====================================
    إنشاء وتعديل فواتير البيع والشراء

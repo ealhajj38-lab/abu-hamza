@@ -922,3 +922,19 @@ body.auth-locked .topbar,body.auth-locked .shell{visibility:hidden}
 #changePasswordForm { display:block; }
 #changePasswordForm .form-grid { margin-bottom:12px; }
 #passwordChangeMessage { display:block; margin-top:10px; font-weight:700; color:#176044; min-height:1.4em; }
+
+
+/* استيراد المخزون من Excel */
+.inventory-actions{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 16px}
+.import-help{background:#f4f8f5;border:1px solid #dce9df;border-radius:10px;padding:12px;margin-bottom:14px;font-size:13px;line-height:1.8}
+.import-help p{margin:3px 0}
+.import-actions{display:flex;justify-content:flex-start;margin-top:14px}
+.import-actions button:disabled{opacity:.5;cursor:not-allowed}
+.import-summary{background:#edf7f0;border:1px solid #cfe3d5;border-radius:9px;padding:10px;margin:12px 0;font-size:13px}
+.import-preview-table{max-width:100%;overflow:auto;border:1px solid #d8e0da;border-radius:8px}
+.import-preview-table table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap}
+.import-preview-table th,.import-preview-table td{border:1px solid #cbd5ce;padding:7px;text-align:right}
+.import-preview-table th{background:#edf2ee}
+.import-errors{background:#fff5f3;border:1px solid #efc8c1;border-radius:9px;padding:10px;margin-top:12px;color:#8c3024;font-size:12px}
+.import-errors ul{margin:7px 0;padding-right:20px}
+@media(max-width:520px){.inventory-actions>*{flex:1 1 100%}}
