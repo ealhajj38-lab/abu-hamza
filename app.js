@@ -984,7 +984,7 @@ window.productForm=async id=>{
 
       const duplicate=products.some(product=>
         String(product.code||'').toLowerCase()===code.toLowerCase()
-        &&product.id!==id
+        &&Number(product.id)!==Number(id)
       );
 
       if(duplicate)throw Error('رقم الصنف موجود مسبقاً');
@@ -1096,13 +1096,23 @@ window.openInventoryImport=()=>{
     confirmButton.disabled=true;confirmButton.textContent='جارٍ الاستيراد...';
     try{
       const current=await all('products');
-      const byCode=new Map(current.map(p=>[String(p.code||'').toLowerCase(),p]));
+      const byCode=new Map(current.map(p=>[String(p.code||'').trim().toLowerCase(),p]));
+      const byName=new Map(current.map(p=>[String(p.name||'').trim().toLowerCase(),p]));
       let added=0,updated=0;
       for(const item of prepared){
-        const old=byCode.get(item.code.toLowerCase());
+        const codeKey=item.code.trim().toLowerCase();
+        const nameKey=item.name.trim().toLowerCase();
+        // Match by item code first, then exact name to avoid creating a duplicate
+        // when the spreadsheet uses a different/missing legacy code.
+        const old=byCode.get(codeKey)||byName.get(nameKey);
         const data={...(old||{}),code:item.code,name:item.name,qty:item.qty,cost:item.cost,price:item.price,currency:old?.currency||'SAR'};
-        if(old){await put('products',data);updated++;}
-        else{const id=await add('products',data);data.id=id;byCode.set(item.code.toLowerCase(),data);added++;}
+        if(old){
+          await put('products',data);
+          byCode.set(codeKey,data); byName.set(nameKey,data); updated++;
+        }else{
+          const id=await add('products',data);data.id=id;
+          byCode.set(codeKey,data);byName.set(nameKey,data);added++;
+        }
       }
       $('#modal').classList.add('hidden');await render();
       toast(`تم استيراد ${added} صنف جديد وتحديث ${updated} صنف`);
@@ -1359,12 +1369,7 @@ window.invoiceForm=async(store,editId=null)=>{
           throw Error('أحد الأصناف غير موجود');
         }
 
-        if(isSale&&product.qty<quantity){
-          throw Error(
-            'الكمية غير كافية للصنف: '+product.name+
-            '، المتوفر: '+product.qty
-          );
-        }
+        // Negative stock is allowed for sales; the user is warned once below.
       }
 
       const rawTotal=currentLines.reduce(
@@ -1459,6 +1464,16 @@ window.invoiceForm=async(store,editId=null)=>{
         product.qty+=isSale
           ?-line.qty
           :line.qty;
+      }
+
+      if(isSale){
+        const negativeProducts=[...productMap.values()].filter(product=>product.qty<0);
+        if(negativeProducts.length){
+          const details=negativeProducts.map(product=>`${product.name}: ${product.qty}`).join('\n');
+          if(!confirm('تنبيه: الكمية المتوفرة غير كافية لبعض الأصناف، وسيصبح رصيدها بالسالب بعد إتمام البيع.\n\n'+details+'\n\nهل تريد متابعة الحفظ؟')){
+            throw Error('تم إلغاء حفظ الفاتورة.');
+          }
+        }
       }
 
       for(const [id,product] of productMap){
@@ -1557,6 +1572,9 @@ window.invoiceForm=async(store,editId=null)=>{
           line.price??(isSale?product.price:product.cost)
         )}
       </div>
+      <div class="line-cost-hint" style="font-size:12px;background:#eef6ef;border:1px solid #cfe2d1;border-radius:8px;padding:6px 10px;margin:4px 0 8px;color:#245b35">
+        تكلفة الوحدة: <b class="line-cost-value">${money(product.cost,product.currency||'SAR')}</b>
+      </div>
 
       <button type="button" class="btn danger remove-line">
         حذف السطر
@@ -1567,6 +1585,13 @@ window.invoiceForm=async(store,editId=null)=>{
 
     row.querySelector('[name=productId]').value=
       line.productId||product.id;
+
+    const updateLineCost=()=>{
+      const selected=products.find(x=>Number(x.id)===Number(row.querySelector('[name=productId]').value));
+      row.querySelector('.line-cost-value').textContent=selected?money(selected.cost,selected.currency||'SAR'):'—';
+    };
+    row.querySelector('[name=productId]').addEventListener('change',updateLineCost);
+    updateLineCost();
 
     row.querySelector('.remove-line').onclick=()=>{
       row.remove();
