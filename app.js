@@ -279,7 +279,7 @@ function modal(title,html,save){
       event.preventDefault();
 
       try{
-        await save(new FormData(form),form);
+        await save(new FormData(form),form,event.submitter);
         $('#modal').classList.add('hidden');
         await render();
         toast('تم الحفظ بنجاح');
@@ -1278,7 +1278,10 @@ window.invoiceForm=async(store,editId=null)=>{
 
       ${field('ملاحظات الفاتورة','note','text',old?.note||'')}
 
-      <button class="btn">حفظ الفاتورة</button>
+      <div class="form-actions">
+        <button class="btn" type="submit" name="saveAction" value="save">حفظ</button>
+        <button class="btn gold" type="submit" name="saveAction" value="print">حفظ وطباعة</button>
+      </div>
 
     </form>
   `;
@@ -1286,7 +1289,7 @@ window.invoiceForm=async(store,editId=null)=>{
   modal(
     old?'تعديل '+title:title,
     html,
-    async form=>{
+    async (form,formElement,submitter)=>{
 
       const currentLines=[
         ...$('#lines').querySelectorAll('.line-row')
@@ -1493,14 +1496,17 @@ window.invoiceForm=async(store,editId=null)=>{
         document.remaining=total;
       }
 
+      let savedId;
       if(old){
         await put(store,document);
+        savedId=old.id;
       }else{
-        await add(store,{
+        savedId=await add(store,{
           ...document,
           createdAt:new Date().toISOString()
         });
       }
+      if(submitter?.value==='print') await printDoc(store,savedId);
     }
   );
 
@@ -1821,8 +1827,8 @@ window.voucherForm=async (store,editId=null)=>{
     <div class="field"><label>الحساب المالي</label><select name="accountId" required>${opts(accounts.map(a=>[a.id,`${a.name} - ${curName(a.currency)}`]))}</select></div>
     ${field('ملاحظات','note','text',old?.note||'')}
     <div class="panel"><p class="hint">${isReceipt?'سيضاف المبلغ إلى الحساب المالي المختار.':isPayment?'سيخصم المبلغ من الحساب المالي المختار.':'سيخصم مبلغ المصروف من الحساب المالي المختار.'}</p></div>
-    <button class="btn">حفظ السند</button></form>`;
-  modal(title,html,async form=>{
+    <div class="form-actions"><button class="btn" type="submit" name="saveAction" value="save">حفظ</button><button class="btn gold" type="submit" name="saveAction" value="print">حفظ وطباعة</button></div></form>`;
+  modal(title,html,async (form,formElement,submitter)=>{
     const amount=num(form.get('amount'));if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
     const account=accounts.find(x=>x.id===Number(form.get('accountId')));if(!account)throw Error('اختر الحساب المالي');
     const currency=form.get('currency');if(account.currency!==currency)throw Error('عملة الحساب المالي يجب أن تطابق عملة السند');
@@ -1831,7 +1837,7 @@ window.voucherForm=async (store,editId=null)=>{
     if(!isExpense&&!person)throw Error('اختر الطرف');
     const data={...(old||{}),partyId:person?.id||null,partyName:person?.name||'',partyType:person?.kind||null,title:form.get('title'),date:form.get('date'),currency,accountId:account.id,accountName:account.name,amount,note:form.get('note'),updatedAt:new Date().toISOString()};
     let savedId;if(old){await put(store,data);savedId=old.id;}else{savedId=await add(store,{...data,createdAt:new Date().toISOString()});}
-    if(!old)setTimeout(()=>printDoc(store,savedId),250);
+    if(submitter?.value==='print') await printDoc(store,savedId);
   });
   const form=$('#voucherForm');
   if(!isExpense){
@@ -2481,14 +2487,15 @@ window.cashTransferForm=async()=>{
     ${sel('إلى حساب','toAccountId',accounts.map(a=>[a.id,a.name+' - '+curName(a.currency)]))}
     ${field('المبلغ','amount','number','',true)}
     ${field('البيان','note','text','تحويل بين الحسابات')}
-    <button class="btn">حفظ التحويل</button>
+    <div class="form-actions"><button class="btn" type="submit" name="saveAction" value="save">حفظ</button><button class="btn gold" type="submit" name="saveAction" value="print">حفظ وطباعة</button></div>
   </form>`;
-  modal('تحويل بين الصناديق والبنوك',html,async form=>{
+  modal('تحويل بين الصناديق والبنوك',html,async (form,formElement,submitter)=>{
     const currency=form.get('currency'),from=accounts.find(a=>a.id===Number(form.get('fromAccountId'))),to=accounts.find(a=>a.id===Number(form.get('toAccountId'))),amount=num(form.get('amount'));
     if(!from||!to||from.id===to.id)throw Error('اختر حسابين مختلفين');
     if(from.currency!==currency||to.currency!==currency)throw Error('يجب أن تكون عملة الحسابين مطابقة لعملة التحويل');
     if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
-    await add('cashTransfers',{date:form.get('date'),currency,fromAccountId:from.id,fromAccountName:from.name,toAccountId:to.id,toAccountName:to.name,amount,note:form.get('note'),createdAt:new Date().toISOString()});
+    const savedId=await add('cashTransfers',{date:form.get('date'),currency,fromAccountId:from.id,fromAccountName:from.name,toAccountId:to.id,toAccountName:to.name,amount,note:form.get('note'),createdAt:new Date().toISOString()});
+    if(submitter?.value==='print') await printDoc('cashTransfers',savedId);
   });
   const form=$('#cashTransferForm');
   const sync=()=>{const currency=form.elements.currency.value;for(const name of ['fromAccountId','toAccountId']){const list=accounts.filter(a=>a.currency===currency);form.elements[name].innerHTML=opts(list.map(a=>[a.id,a.name]));}};
@@ -3167,12 +3174,12 @@ window.employeeAdvanceForm=async()=>{
 
       ${field('ملاحظات','note')}
 
-      <button class="btn">حفظ السلفة</button>
+      <div class="form-actions"><button class="btn" type="submit" name="saveAction" value="save">حفظ</button><button class="btn gold" type="submit" name="saveAction" value="print">حفظ وطباعة</button></div>
 
     </form>
   `;
 
-  modal('سلفة موظف',html,async form=>{
+  modal('سلفة موظف',html,async (form,formElement,submitter)=>{
 
     const employee=employees.find(
       item=>item.id===Number(form.get('partyId'))
@@ -3211,9 +3218,7 @@ window.employeeAdvanceForm=async()=>{
 
     toast('تم تسجيل سلفة الموظف');
 
-    setTimeout(()=>{
-      printDoc('payments',id);
-    },250);
+    if(submitter?.value==='print') await printDoc('payments',id);
 
     await render();
   });

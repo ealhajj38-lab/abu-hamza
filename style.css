@@ -236,6 +236,17 @@ main{
   color:var(--green);
 }
 
+.form-actions{
+  display:flex;
+  gap:10px;
+  flex-wrap:wrap;
+  margin-top:16px;
+}
+.form-actions .btn{
+  flex:1 1 150px;
+  min-height:44px;
+}
+
 .btn{
   border:0;
   border-radius:9px;
