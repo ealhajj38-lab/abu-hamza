@@ -202,7 +202,7 @@ async function runCloudSync(){
       if(map && map.lastSyncedAt && row.updated_at && new Date(row.updated_at)<=new Date(map.lastSyncedAt))continue;
       if(!row.data||typeof row.data!=='object')continue;
       if(map){await rawStorePut(row.store_name,{...row.data,id:map.localId});await saveSyncMap(row.store_name,map.localId,row.record_id,row.updated_at||null);}
-      else{const newId=await rawStoreAdd(row.store_name,row.data);await saveSyncMap(row.store_name,newId,row.record_id,row.updated_at||null);}
+      else{const {id:remoteLocalId,...remoteData}=row.data;const newId=await rawStoreAdd(row.store_name,remoteData);await saveSyncMap(row.store_name,newId,row.record_id,row.updated_at||null);}
     }
     syncStatus('● تمت المزامنة','online');
   }catch(error){console.error('Cloud sync failed:',error);syncStatus('● المزامنة معلّقة','offline');throw error;}
