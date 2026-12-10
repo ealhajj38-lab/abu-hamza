@@ -59,9 +59,13 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({
 
 const curName=c=>currencies.find(x=>x[0]===c)?.[1]||c;
 
-const money=(n,c)=>new Intl.NumberFormat('en-US',{
+const moneyNumber=n=>new Intl.NumberFormat('en-US',{
   maximumFractionDigits:2
-}).format(num(n))+' '+curName(c);
+}).format(num(n));
+// المبالغ العادية تعرض رقمًا فقط دون تكرار اسم العملة في كل صنف أو حركة.
+const money=(n,c)=>moneyNumber(n);
+// نعرض رمز العملة فقط في مواضع الأرصدة المهمة.
+const moneyWithCurrency=(n,c)=>moneyNumber(n)+' '+(c||'SAR');
 
 // توحيد الأرقام الظاهرة إلى الأرقام الإنجليزية مع بقاء النص والواجهة بالعربية.
 const westernDigits=value=>String(value??'').replace(/[٠-٩۰-۹]/g,ch=>
@@ -534,7 +538,7 @@ async function render(){
               <td>${esc(account.name)}</td>
               <td>${esc(account.type)}</td>
               <td>${account.currency}</td>
-              <td><b>${money(account.balance,account.currency)}</b></td>
+              <td><b>${moneyWithCurrency(account.balance,account.currency)}</b></td>
             </tr>
           `).join('')
         )}
@@ -835,7 +839,7 @@ async function render(){
             <td>${esc(account.name)}</td>
             <td>${esc(account.type)}</td>
             <td>${account.currency}</td>
-            <td><b>${money(account.balance,account.currency)}</b></td>
+            <td><b>${moneyWithCurrency(account.balance,account.currency)}</b></td>
           </tr>
         `).join('')
       );
@@ -2709,11 +2713,11 @@ window.renderCashBalances=async()=>{
         </span>
       </div>
 
-      <h2>${money(account.balance,account.currency)}</h2>
+      <h2>${moneyWithCurrency(account.balance,account.currency)}</h2>
 
       <p class="hint">
         الرصيد الافتتاحي:
-        ${money(account.openingBalance,account.currency)}
+        ${moneyWithCurrency(account.openingBalance,account.currency)}
       </p>
 
       <p class="hint">
@@ -2844,7 +2848,7 @@ window.cashStatement=async id=>{
         <td>${esc(row.description)}</td>
         <td>${money(row.plus,account.currency)}</td>
         <td>${money(row.minus,account.currency)}</td>
-        <td>${money(balance,account.currency)}</td>
+        <td>${moneyWithCurrency(balance,account.currency)}</td>
       </tr>
     `;
 
@@ -2857,7 +2861,7 @@ window.cashStatement=async id=>{
 
       <p>
         الرصيد الافتتاحي:
-        ${money(account.openingBalance,account.currency)}
+        ${moneyWithCurrency(account.openingBalance,account.currency)}
       </p>
 
       <table>
@@ -2878,7 +2882,7 @@ window.cashStatement=async id=>{
 
       <h3>
         الرصيد الحالي:
-        ${money(balance,account.currency)}
+        ${moneyWithCurrency(balance,account.currency)}
       </h3>
 
       <button class="btn"
@@ -3000,7 +3004,7 @@ window.printCashStatement=async id=>{
         <td>${esc(row.description)}</td>
         <td>${money(row.plus,account.currency)}</td>
         <td>${money(row.minus,account.currency)}</td>
-        <td>${money(balance,account.currency)}</td>
+        <td>${moneyWithCurrency(balance,account.currency)}</td>
       </tr>
     `;
   }).join('');
@@ -3023,7 +3027,7 @@ window.printCashStatement=async id=>{
     <body>
       ${orgHeader}
       <h2>كشف حركة ${esc(account.name)}</h2>
-      <p>الرصيد الافتتاحي: ${money(account.openingBalance,account.currency)}</p>
+      <p>الرصيد الافتتاحي: ${moneyWithCurrency(account.openingBalance,account.currency)}</p>
       <table>
         <thead>
           <tr>
@@ -3037,7 +3041,7 @@ window.printCashStatement=async id=>{
         </thead>
         <tbody>${body}</tbody>
       </table>
-      <h3>الرصيد النهائي: ${money(balance,account.currency)}</h3>
+      <h3>الرصيد النهائي: ${moneyWithCurrency(balance,account.currency)}</h3>
       <script>window.onload=()=>window.print();<\/script>
     </body>
     </html>
