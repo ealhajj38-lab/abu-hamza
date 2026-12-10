@@ -1,5 +1,5 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=5;
+const DB='abu_hamza_db', VER=6;
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
@@ -11,6 +11,7 @@ const currencies=[
 ];
 
 let db,page='dashboard';
+let syncRunning=false, syncTimer=null;
 
 /* تسجيل الدخول عبر Supabase: اسم 001 مرتبط ببريد الحساب دون تخزين كلمة المرور */
 let supabaseClient=null;
@@ -41,7 +42,7 @@ async function initializeAuthentication(){
       if(username!==cfg.LOGIN_USERNAME){setAuthMessage('اسم المستخدم غير صحيح');return;}
       const {data:loginData,error:loginError}=await supabaseClient.auth.signInWithPassword({email:cfg.LOGIN_EMAIL,password});
       if(loginError||!loginData?.session){setAuthMessage(loginError?.message==='Email not confirmed'?'يجب تأكيد البريد الإلكتروني للمستخدم من لوحة Supabase.':'تعذر تسجيل الدخول. تحقق من كلمة المرور وتأكيد البريد الإلكتروني.');return;}
-      authReady=true;showAuthGate(false);setAuthMessage('');await render();
+      authReady=true;showAuthGate(false);setAuthMessage('');await render();scheduleCloudSync();
     });
   }
   return false;
@@ -100,12 +101,11 @@ function openDB(){
 
       stores.forEach(name=>{
         if(!database.objectStoreNames.contains(name)){
-          database.createObjectStore(name,{
-            keyPath:'id',
-            autoIncrement:true
-          });
+          database.createObjectStore(name,{keyPath:'id',autoIncrement:true});
         }
       });
+      if(!database.objectStoreNames.contains('syncMap')) database.createObjectStore('syncMap',{keyPath:'key'});
+      if(!database.objectStoreNames.contains('syncQueue')) database.createObjectStore('syncQueue',{keyPath:'uid'});
     };
 
     request.onsuccess=()=>{
@@ -125,34 +125,83 @@ function all(store){
   });
 }
 
+function rawStorePut(store,data){
+  return new Promise((resolve,reject)=>{const req=db.transaction(store,'readwrite').objectStore(store).put(data);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+}
+function rawStoreAdd(store,data){
+  return new Promise((resolve,reject)=>{const req=db.transaction(store,'readwrite').objectStore(store).add(data);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+}
+function rawStoreDelete(store,id){
+  return new Promise((resolve,reject)=>{const req=db.transaction(store,'readwrite').objectStore(store).delete(Number(id));req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});
+}
+function getSyncMap(store,id){return new Promise((resolve,reject)=>{const req=db.transaction('syncMap').objectStore('syncMap').get(`${store}:${id}`);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
+function saveSyncMap(store,id,uid,lastSyncedAt=null){return new Promise((resolve,reject)=>{const req=db.transaction('syncMap','readwrite').objectStore('syncMap').put({key:`${store}:${id}`,storeName:store,localId:Number(id),uid,lastSyncedAt});req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});}
+function queueSyncChange(store,id,data,deleted=false,uid=null){
+  if(!stores.includes(store))return Promise.resolve();
+  return (async()=>{
+    const map=await getSyncMap(store,id); uid=uid||map?.uid||crypto.randomUUID();
+    if(!map)await saveSyncMap(store,id,uid);
+    const entry={uid,storeName:store,localId:Number(id),data:deleted?null:structuredClone(data),deleted,updatedAt:new Date().toISOString()};
+    await new Promise((resolve,reject)=>{const req=db.transaction('syncQueue','readwrite').objectStore('syncQueue').put(entry);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});
+  })();
+}
 function add(store,data){
-  return new Promise((resolve,reject)=>{
-    const request=db.transaction(store,'readwrite')
-      .objectStore(store).add(data);
-
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
-  });
+  return rawStoreAdd(store,data).then(async id=>{await queueSyncChange(store,id,{...data,id});scheduleCloudSync();return id;});
 }
-
 function put(store,data){
-  return new Promise((resolve,reject)=>{
-    const request=db.transaction(store,'readwrite')
-      .objectStore(store).put(data);
-
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
-  });
+  return rawStorePut(store,data).then(async id=>{await queueSyncChange(store,id,data);scheduleCloudSync();return id;});
 }
-
 function del(store,id){
-  return new Promise((resolve,reject)=>{
-    const request=db.transaction(store,'readwrite')
-      .objectStore(store).delete(Number(id));
-
-    request.onsuccess=()=>resolve();
-    request.onerror=()=>reject(request.error);
-  });
+  return (async()=>{let uid=null;try{uid=(await getSyncMap(store,id))?.uid||null;}catch(_e){};await rawStoreDelete(store,id);if(uid||stores.includes(store))await queueSyncChange(store,id,null,true,uid);scheduleCloudSync();})();
+}
+function syncStatus(message,kind=''){
+  const el=document.getElementById('connection');if(!el)return;
+  el.textContent=message;el.classList.toggle('online',kind==='online');el.classList.toggle('offline',kind==='offline');
+}
+function scheduleCloudSync(){if(syncTimer)clearTimeout(syncTimer);syncTimer=setTimeout(()=>runCloudSync().catch(e=>{console.warn('Cloud sync:',e);syncStatus('● تعذرت المزامنة','offline');}),1200);}
+async function syncQueueRows(){return new Promise((resolve,reject)=>{const req=db.transaction('syncQueue').objectStore('syncQueue').getAll();req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error);});}
+async function removeQueued(uid){return new Promise((resolve,reject)=>{const req=db.transaction('syncQueue','readwrite').objectStore('syncQueue').delete(uid);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});}
+async function runCloudSync(){
+  if(syncRunning||!navigator.onLine||!supabaseClient||!authReady||!db)return;
+  syncRunning=true;syncStatus('● جارٍ مزامنة البيانات...');
+  try{
+    const {data:{session}}=await supabaseClient.auth.getSession();if(!session?.user?.id)return;
+    const userId=session.user.id;
+    // Ensure every pre-existing local record receives a stable cloud identity exactly once.
+    for(const store of stores){
+      const records=await all(store);
+      for(const record of records){if(record?.id==null)continue;const map=await getSyncMap(store,record.id);if(!map)await queueSyncChange(store,record.id,record);}
+    }
+    // Push pending local changes; retain queue entries unless Supabase confirms success.
+    const pending=await syncQueueRows();
+    for(const item of pending){
+      const row={user_id:userId,store_name:item.storeName,record_id:item.uid,data:item.deleted?{__deleted:true}:item.data,updated_at:item.updatedAt};
+      const {error}=await supabaseClient.from('app_records').upsert(row,{onConflict:'user_id,store_name,record_id'});
+      if(error)throw error;
+      const known=await getSyncMap(item.storeName,item.localId);
+      if(known)await saveSyncMap(item.storeName,item.localId,item.uid,item.updatedAt);
+      await removeQueued(item.uid);
+    }
+    // Pull cloud rows and merge by stable uid. Never overwrite a record with a local pending change.
+    let from=0;const pageSize=500;let remote=[];
+    while(true){const {data,error}=await supabaseClient.from('app_records').select('store_name,record_id,data,updated_at').eq('user_id',userId).order('updated_at',{ascending:true}).range(from,from+pageSize-1);if(error)throw error;remote=remote.concat(data||[]);if(!data||data.length<pageSize)break;from+=pageSize;}
+    const pendingNow=new Set((await syncQueueRows()).map(x=>x.uid));
+    for(const row of remote){
+      if(!stores.includes(row.store_name)||!row.record_id||pendingNow.has(row.record_id))continue;
+      const map=await findMapByUid(row.store_name,row.record_id);
+      if(map && map.lastSyncedAt && row.updated_at && new Date(row.updated_at)<=new Date(map.lastSyncedAt))continue;
+      if(row.data?.__deleted){if(map)await rawStoreDelete(row.store_name,map.localId);continue;}
+      if(!row.data||typeof row.data!=='object')continue;
+      if(map){await rawStorePut(row.store_name,{...row.data,id:map.localId});await saveSyncMap(row.store_name,map.localId,row.record_id,row.updated_at||null);}
+      else{const newId=await rawStoreAdd(row.store_name,row.data);await saveSyncMap(row.store_name,newId,row.record_id,row.updated_at||null);}
+    }
+    syncStatus('● تمت المزامنة','online');
+  }catch(error){console.error('Cloud sync failed:',error);syncStatus('● المزامنة معلّقة','offline');throw error;}
+  finally{syncRunning=false;}
+}
+async function findMapByUid(store,uid){
+  const rows=await new Promise((resolve,reject)=>{const req=db.transaction('syncMap').objectStore('syncMap').getAll();req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error);});
+  return rows.find(x=>x.storeName===store&&x.uid===uid)||null;
 }
 
 function toast(message){
@@ -3031,6 +3080,10 @@ window.restoreBackup=()=>{
 
 async function clearStore(storeName){
 
+  if(stores.includes(storeName)){
+    const existing=await all(storeName);
+    for(const record of existing){if(record?.id!=null)await queueSyncChange(storeName,record.id,null,true);}
+  }
   return new Promise((resolve,reject)=>{
 
     const transaction=db.transaction(
@@ -3279,6 +3332,8 @@ window.addEventListener('load',async()=>{
     if(!authenticated)return;
     await render();
     normalizeVisibleDigits();
+    if(navigator.onLine)scheduleCloudSync();
+    window.addEventListener('online',scheduleCloudSync);
 
     if($('#cashBalances')){
       await renderCashBalances();
