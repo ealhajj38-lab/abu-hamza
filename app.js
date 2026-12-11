@@ -1,5 +1,5 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=7;
+const DB='abu_hamza_db', VER=7; // v41: منع حذف الفاتورة المرتبطة بمردود وفصل قيد التسوية
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
@@ -282,13 +282,19 @@ function modal(title,html,save){
   if(form){
     form.addEventListener('submit',async event=>{
       event.preventDefault();
-
+      // منع النقر المزدوج/تكرار submit على الهواتف قبل اكتمال IndexedDB.
+      if(form.dataset.submitting==='1')return;
+      form.dataset.submitting='1';
+      const submitButtons=[...form.querySelectorAll('button[type=submit],input[type=submit]')];
+      submitButtons.forEach(button=>{button.disabled=true;button.dataset.originalText=button.textContent||'';});
       try{
         await save(new FormData(form),form,event.submitter);
         $('#modal').classList.add('hidden');
         await render();
         toast('تم الحفظ بنجاح');
       }catch(error){
+        form.dataset.submitting='0';
+        submitButtons.forEach(button=>{button.disabled=false;});
         alert(error.message||'تعذر الحفظ');
       }
     });
@@ -1960,6 +1966,11 @@ window.voucherForm=async (store,editId=null)=>{
 };
 
 
+// توحيد تصنيف المردود: المردود النقدي لا يظهر في كشف العميل/المورد.
+function isCashSettledReturn(record){
+  return record?.settlement==='cash' || (num(record?.cashAmount)>0 && record?.accountId!==null && record?.accountId!==undefined && record?.accountId!=='');
+}
+
 /* =====================================
    كشف حساب العميل والمورد والموظف
 ===================================== */
@@ -2017,7 +2028,7 @@ async function ledger(kind,id){
 
     receipts.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='customers')).forEach(record=>rows.push({type:'سند قبض',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     payments.filter(x=>x.partyId===id&&x.partyType==='customers').forEach(record=>rows.push({type:'سند صرف للعميل',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
-    returns.filter(r=>r.partyId===id&&r.settlement!=='cash'&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مبيعات (تسوية على حساب العميل)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب العميل',ref:record}));
+    returns.filter(r=>r.partyId===id&&!isCashSettledReturn(r)&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مبيعات (تسوية على حساب العميل)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب العميل',ref:record}));
 
   }else if(kind==='suppliers'){
 
@@ -2042,7 +2053,7 @@ async function ledger(kind,id){
     payments.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='suppliers')).forEach(record=>rows.push({type:'سند صرف',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     receipts.filter(x=>x.partyId===id&&x.partyType==='suppliers').forEach(record=>rows.push({type:'سند قبض من المورد',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
 
-    returns.filter(r=>r.partyId===id&&r.settlement!=='cash'&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مشتريات (تسوية على حساب المورد)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب المورد',ref:record}));
+    returns.filter(r=>r.partyId===id&&!isCashSettledReturn(r)&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مشتريات (تسوية على حساب المورد)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب المورد',ref:record}));
 
   }else if(kind==='employees'){
 
@@ -2377,7 +2388,8 @@ window.buildReturn=async(returnStore,invoice,editing=null)=>{
     const qtyInputs=[...form.querySelectorAll('.return-qty')], lines=[];
     qtyInputs.forEach(input=>{const i=Number(input.dataset.index),l=invoice.lines[i],qty=Number(input.value||0);if(!Number.isFinite(qty)||qty<0||qty>Number(input.dataset.max))throw new Error(`الكمية غير صحيحة للصنف ${l.name}؛ الحد المتاح ${input.dataset.max}`);if(qty>0)lines.push({...l,qty,total:qty*num(l.price)});});
     if(!lines.length)throw new Error('أدخل كمية مرتجعة لصنف واحد على الأقل');
-    const total=lines.reduce((sum,l)=>sum+num(l.qty)*num(l.price),0), settlement=fd.get('settlement');
+    const total=lines.reduce((sum,l)=>sum+num(l.qty)*num(l.price),0);
+    const settlement=String(fd.get('settlement')||'account').trim().toLowerCase()==='cash'?'cash':'account';
     let account=null;
     if(settlement==='cash'){account=accounts.find(a=>Number(a.id)===Number(fd.get('accountId')));if(!account)throw new Error('اختر حسابًا ماليًا صحيحًا بنفس عملة الفاتورة');}
     const products=await all('products'), updates=[];
@@ -2386,7 +2398,12 @@ window.buildReturn=async(returnStore,invoice,editing=null)=>{
     oldLines.forEach(l=>{const id=Number(l.productId);deltaByProduct.set(id,(deltaByProduct.get(id)||0)+(isSale?-num(l.qty):num(l.qty)));});
     lines.forEach(l=>{const id=Number(l.productId);deltaByProduct.set(id,(deltaByProduct.get(id)||0)+(isSale?num(l.qty):-num(l.qty)));});
     for(const [id,delta] of deltaByProduct){const product=products.find(p=>Number(p.id)===id);if(!product)throw new Error('الصنف غير موجود في المخزون: '+id);const next=num(product.qty)+delta;if(next<0)throw new Error(`المخزون غير كافٍ للصنف ${product.name}`);updates.push({...product,qty:next});}
-    const rec={...(editing||{}),originalInvoiceId:invoice.id,partyId:invoice.partyId,partyName:invoice.partyName,date:fd.get('date'),currency:invoice.currency,lines,total,cashAmount:settlement==='cash'?total:0,accountId:account?.id||null,settlementAccountName:account?.name||'تسوية على الحساب',settlement,note:'مردود مرتبط بالفاتورة الأصلية'};
+    // سجل المردود نفسه هو القيد الوحيد: إما تسوية على الطرف أو حركة نقدية.
+    // عند التحويل من نقدي إلى حساب (أو العكس) تزال بيانات التسوية القديمة تماماً.
+    const rec={...(editing||{}),originalInvoiceId:invoice.id,partyId:invoice.partyId,partyName:invoice.partyName,date:fd.get('date'),currency:invoice.currency,lines,total,cashAmount:settlement==='cash'?total:0,accountId:settlement==='cash'?account.id:null,accountName:settlement==='cash'?account.name:null,settlementAccountName:settlement==='cash'?account.name:'تسوية على الحساب',settlement,note:'مردود مرتبط بالفاتورة الأصلية'};
+    if(settlement==='account'){
+      rec.cashAmount=0;rec.accountId=null;rec.accountName=null;
+    }
     if(editing)await put(returnStore,{...rec,id:editing.id});else rec.id=await add(returnStore,rec);
     for(const product of updates)await put('products',product);
   });
@@ -2474,6 +2491,16 @@ window.removeInvoice=async(store,id)=>{
   );
 
   if(!invoice)return;
+
+  // لا تسمح بحذف فاتورة مرتبطة بأي مردود؛ احذف المردودات أولاً.
+  const returnStore=store==='sales'?'salesReturns':store==='purchases'?'purchaseReturns':null;
+  if(returnStore){
+    const linkedReturns=(await all(returnStore)).filter(r=>Number(r.originalInvoiceId)===Number(id));
+    if(linkedReturns.length){
+      toast(`لا يمكن حذف الفاتورة رقم ${id} لأنها مرتبطة بـ ${linkedReturns.length} مردود. احذف المردودات المرتبطة أولاً ثم أعد المحاولة.`);
+      return;
+    }
+  }
 
   const products=await all('products');
 
