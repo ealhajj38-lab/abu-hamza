@@ -80,7 +80,8 @@ function normalizeVisibleDigits(root=document){
     ['value','placeholder'].forEach(attr=>{if(el.hasAttribute(attr))el.setAttribute(attr,westernDigits(el.getAttribute(attr)));});
   });
 }
-if(typeof MutationObserver!=='undefined')new MutationObserver(()=>normalizeVisibleDigits()).observe(document.documentElement,{childList:true,subtree:true,characterData:true});
+// لا نستخدم MutationObserver هنا: إعادة فحص المستند مع كل تغيير DOM قد تسبب استدعاءات متداخلة.
+// تتم معالجة الأرقام بعد render() وعند إدخال المستخدم فقط.
 
 // تحويل الأرقام العربية فور الكتابة، قبل تنفيذ حسابات الحقول.
 document.addEventListener('input',event=>{
