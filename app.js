@@ -2330,62 +2330,72 @@ window.printLedger=async(personName,rows,kind='customers')=>{
 };
 
 
-/* مردودات المبيعات والمشتريات: كل مردود مرتبط بفاتورة أصلية مع تجميع المرتجعات السابقة */
+/* إدارة مردودات الفواتير - شاشة تحرير كاملة مرتبطة بالمستند الأصلي */
 window.returnForm=async(returnStore,invoiceId=null)=>{
-  const isSale=returnStore==='salesReturns',sourceStore=isSale?'sales':'purchases';
+  const isSale=returnStore==='salesReturns', sourceStore=isSale?'sales':'purchases';
   const invoices=await all(sourceStore);
   let invoice=invoices.find(x=>Number(x.id)===Number(invoiceId));
   if(!invoice){
-    const query=prompt('أدخل رقم الفاتورة الأصلية للبحث عنها:'); if(query===null)return;
-    const matches=invoices.filter(x=>String(x.id)===query.trim() || String(x.supplierInvoiceNo||'').toLowerCase().includes(query.trim().toLowerCase()) || String(x.partyName||'').toLowerCase().includes(query.trim().toLowerCase()) || (x.lines||[]).some(l=>(`${l.code||''} ${l.name||''}`).toLowerCase().includes(query.trim().toLowerCase())));
+    const query=prompt('ابحث برقم الفاتورة أو اسم العميل/المورد أو كود/اسم الصنف:');
+    if(query===null)return;
+    const q=query.trim().toLowerCase();
+    const matches=invoices.filter(x=>(`${x.id} ${x.supplierInvoiceNo||''} ${x.partyName||''} ${(x.lines||[]).map(l=>`${l.code||''} ${l.name||''}`).join(' ')}`).toLowerCase().includes(q));
     if(matches.length===1)invoice=matches[0];
-    else if(matches.length>1){const choice=prompt('اختر رقم الفاتورة من النتائج:\n'+matches.map(x=>`#${x.id} | ${x.partyName} | ${(x.lines||[]).map(l=>l.name).join('، ')}`).join('\n'));if(choice===null)return;invoice=matches.find(x=>String(x.id)===choice.trim());}
+    else if(matches.length>1){const pick=prompt('اختر رقم الفاتورة من النتائج:\n'+matches.map(x=>`#${x.id} | ${x.partyName} | ${x.date}`).join('\n'));if(pick===null)return;invoice=matches.find(x=>String(x.id)===pick.trim());}
   }
   if(!invoice){toast('لم يتم العثور على الفاتورة الأصلية');return;}
   await buildReturn(returnStore,invoice,null);
 };
 window.editReturn=async(returnStore,id)=>{
   const record=(await all(returnStore)).find(x=>Number(x.id)===Number(id));if(!record)return;
-  const sourceStore=returnStore==='salesReturns'?'sales':'purchases';
-  const invoice=(await all(sourceStore)).find(x=>Number(x.id)===Number(record.originalInvoiceId));
+  const source=returnStore==='salesReturns'?'sales':'purchases';
+  const invoice=(await all(source)).find(x=>Number(x.id)===Number(record.originalInvoiceId));
   if(!invoice){toast('الفاتورة الأصلية غير موجودة');return;}
   await buildReturn(returnStore,invoice,record);
 };
 window.buildReturn=async(returnStore,invoice,editing=null)=>{
-  const isSale=returnStore==='salesReturns';
-  const previous=await all(returnStore),returned={};
-  previous.filter(r=>Number(r.originalInvoiceId)===Number(invoice.id)&&(!editing||Number(r.id)!==Number(editing.id))).forEach(r=>(r.lines||[]).forEach(l=>{const k=String(l.productId??l.code??l.name);returned[k]=(returned[k]||0)+num(l.qty);}));
-  const lines=[],used={};
-  for(const l of invoice.lines||[]){
-    const k=String(l.productId??l.code??l.name),available=Math.max(0,num(l.qty)-(returned[k]||0));
-    if(!available)continue;
-    const oldLine=editing?.lines?.find(x=>String(x.productId??x.code??x.name)===k);
-    const answer=prompt(`فاتورة #${invoice.id}\nالصنف: ${l.name}\nالكمية الأصلية: ${l.qty}\nمرتجع سابقاً: ${returned[k]||0}\nالمتاح: ${available}\nأدخل كمية المرتجع (0 للتجاوز):`,String(oldLine?.qty||0));
-    if(answer===null)return;const qty=Number(answer);
-    if(!Number.isFinite(qty)||qty<0||qty>available){toast(`الكمية تتجاوز المتاح للصنف ${l.name}`);return;}
-    if(qty>0){used[k]=qty;lines.push({...l,qty,total:qty*num(l.price)});}
-  }
-  if(!lines.length){toast('حدد كمية واحدة على الأقل');return;}
-  const total=lines.reduce((a,l)=>a+num(l.qty)*num(l.price),0);
-  let account=null,cashAmount=0,settlement=editing?.settlement||'account';
-  if(editing){cashAmount=editing.cashAmount||0;account=(await all('cashAccounts')).find(a=>Number(a.id)===Number(editing.accountId))||null;}
-  else {
-    const accounts=(await all('cashAccounts')).filter(a=>a.currency===invoice.currency);
-    const choice=prompt(isSale?'طريقة تسوية مردود البيع:\n1 = رد المبلغ من صندوق/بنك\n2 = تخفيض مديونية العميل':'طريقة تسوية مردود الشراء:\n1 = استلام المبلغ في صندوق/بنك\n2 = تخفيض مستحقات المورد','2');
-    if(choice===null)return;if(!['1','2'].includes(choice)){toast('اختيار غير صحيح');return;}
-    if(choice==='1'){if(!accounts.length){toast('لا يوجد حساب مالي بنفس عملة الفاتورة');return;}const aid=prompt('أدخل رقم الحساب المالي:\n'+accounts.map(a=>`${a.id}: ${a.name}`).join('\n'),String(accounts[0].id));if(aid===null)return;account=accounts.find(a=>Number(a.id)===Number(aid));if(!account){toast('الحساب المالي غير صحيح');return;}cashAmount=total;settlement='cash';}
-  }
-  if(editing&&settlement==='cash')cashAmount=total;
-  const products=await all('products'),changes=new Map();
-  for(const l of lines){const product=products.find(p=>Number(p.id)===Number(l.productId));if(!product){toast(`الصنف غير موجود: ${l.name}`);return;}const prior=editing?.lines?.filter(x=>Number(x.productId)===Number(l.productId)).reduce((a,x)=>a+num(x.qty),0)||0;const current=changes.has(product.id)?changes.get(product.id):num(product.qty);const delta=isSale?num(l.qty)-prior:prior-num(l.qty);const next=current+(isSale?num(l.qty):-num(l.qty))+(isSale?-prior:prior);if(next<0){toast(`لا يمكن إتمام المردود؛ المخزون غير كافٍ للصنف ${l.name}`);return;}changes.set(product.id,next);}
-  const rec={...(editing||{}),originalInvoiceId:invoice.id,partyId:invoice.partyId,partyName:invoice.partyName,date:editing?.date||today(),currency:invoice.currency,lines,total,cashAmount:settlement==='cash'?total:0,accountId:account?.id||null,settlementAccountName:account?.name||'تسوية على الحساب',settlement,createdAt:editing?.createdAt||new Date().toISOString(),note:'مردود مرتبط بالفاتورة الأصلية'};
-  if(editing)await put(returnStore,{...rec,id:editing.id});else rec.id=await add(returnStore,rec);
-  for(const [pid,qty] of changes){const product=products.find(p=>Number(p.id)===Number(pid));product.qty=qty;await put('products',product);}
-  toast(editing?'تم تعديل المردود وتحديث المخزون':'تم تسجيل المردود وتحديث المخزون');await render();
+  const isSale=returnStore==='salesReturns', allReturns=await all(returnStore);
+  const oldByKey=new Map((editing?.lines||[]).map(l=>[String(l.productId??l.code??l.name),num(l.qty)]));
+  const returned={};
+  allReturns.filter(r=>Number(r.originalInvoiceId)===Number(invoice.id)&&(!editing||Number(r.id)!==Number(editing.id))).forEach(r=>(r.lines||[]).forEach(l=>{const k=String(l.productId??l.code??l.name);returned[k]=(returned[k]||0)+num(l.qty);}));
+  const accounts=(await all('cashAccounts')).filter(a=>a.currency===invoice.currency);
+  const accountOptions=accounts.map(a=>`<option value="${a.id}" ${Number(editing?.accountId)===Number(a.id)?'selected':''}>${esc(a.name)} — ${esc(a.currency)}</option>`).join('');
+  const lineRows=(invoice.lines||[]).map((l,i)=>{
+    const key=String(l.productId??l.code??l.name), available=Math.max(0,num(l.qty)-(returned[key]||0)), initial=oldByKey.get(key)||0;
+    return `<tr><td>${esc(l.code||'—')}</td><td>${esc(l.name)}</td><td>${num(l.qty)}</td><td>${num(returned[key]||0)}</td><td>${available+initial}</td><td><input class="return-qty" data-index="${i}" data-key="${esc(key)}" data-max="${available+initial}" type="number" min="0" max="${available+initial}" step="any" value="${initial}" style="width:90px" ${available+initial<=0?'disabled':''}></td><td>${money(l.price,invoice.currency)}</td></tr>`;
+  }).join('');
+  const html=`<form id="returnEditor">
+    <div class="panel"><b>الفاتورة الأصلية: #${invoice.id}</b><p>الطرف: ${esc(invoice.partyName||'—')} | التاريخ: ${esc(invoice.date||'')} | العملة: ${esc(invoice.currency||'')}</p><p class="hint">حدد كمية كل صنف تريد إرجاعها. الكمية المتاحة محسوبة بعد خصم جميع المردودات السابقة.</p></div>
+    <div class="table-wrap"><table><thead><tr><th>الكود</th><th>الصنف</th><th>الأصلية</th><th>مرتجع سابق</th><th>المتاح</th><th>كمية المردود</th><th>السعر</th></tr></thead><tbody>${lineRows}</tbody></table></div>
+    <div class="form-grid"><div class="field"><label>تاريخ المردود</label><input type="date" name="date" value="${esc(editing?.date||today())}" required></div><div class="field"><label>تسوية المردود</label><select name="settlement" id="returnSettlement"><option value="account" ${editing?.settlement!=='cash'?'selected':''}>تسوية على حساب ${isSale?'العميل':'المورد'}</option><option value="cash" ${editing?.settlement==='cash'?'selected':''}>حركة في صندوق/بنك</option></select></div><div class="field" id="returnAccountField"><label>${isSale?'حساب رد المبلغ':'حساب استلام المبلغ'}</label><select name="accountId"><option value="">اختر الحساب</option>${accountOptions}</select></div></div>
+    <div class="panel"><b>إجمالي المردود: <span id="returnTotal">0</span></b></div>
+    <button class="btn" type="submit">${editing?'حفظ التعديلات':'حفظ المردود'}</button>
+  </form>`;
+  modal(editing?'تعديل مردود':'إنشاء مردود من الفاتورة الأصلية',html,async(fd,form)=>{
+    const qtyInputs=[...form.querySelectorAll('.return-qty')], lines=[];
+    qtyInputs.forEach(input=>{const i=Number(input.dataset.index),l=invoice.lines[i],qty=Number(input.value||0);if(!Number.isFinite(qty)||qty<0||qty>Number(input.dataset.max))throw new Error(`الكمية غير صحيحة للصنف ${l.name}؛ الحد المتاح ${input.dataset.max}`);if(qty>0)lines.push({...l,qty,total:qty*num(l.price)});});
+    if(!lines.length)throw new Error('أدخل كمية مرتجعة لصنف واحد على الأقل');
+    const total=lines.reduce((sum,l)=>sum+num(l.qty)*num(l.price),0), settlement=fd.get('settlement');
+    let account=null;
+    if(settlement==='cash'){account=accounts.find(a=>Number(a.id)===Number(fd.get('accountId')));if(!account)throw new Error('اختر حسابًا ماليًا صحيحًا بنفس عملة الفاتورة');}
+    const products=await all('products'), updates=[];
+    const oldLines=editing?.lines||[];
+    const deltaByProduct=new Map();
+    oldLines.forEach(l=>{const id=Number(l.productId);deltaByProduct.set(id,(deltaByProduct.get(id)||0)+(isSale?-num(l.qty):num(l.qty)));});
+    lines.forEach(l=>{const id=Number(l.productId);deltaByProduct.set(id,(deltaByProduct.get(id)||0)+(isSale?num(l.qty):-num(l.qty)));});
+    for(const [id,delta] of deltaByProduct){const product=products.find(p=>Number(p.id)===id);if(!product)throw new Error('الصنف غير موجود في المخزون: '+id);const next=num(product.qty)+delta;if(next<0)throw new Error(`المخزون غير كافٍ للصنف ${product.name}`);updates.push({...product,qty:next});}
+    const rec={...(editing||{}),originalInvoiceId:invoice.id,partyId:invoice.partyId,partyName:invoice.partyName,date:fd.get('date'),currency:invoice.currency,lines,total,cashAmount:settlement==='cash'?total:0,accountId:account?.id||null,settlementAccountName:account?.name||'تسوية على الحساب',settlement,note:'مردود مرتبط بالفاتورة الأصلية'};
+    if(editing)await put(returnStore,{...rec,id:editing.id});else rec.id=await add(returnStore,rec);
+    for(const product of updates)await put('products',product);
+  });
+  const updateTotal=()=>{const total=[...$('#modalBody').querySelectorAll('.return-qty')].reduce((sum,input)=>{const l=invoice.lines[Number(input.dataset.index)];return sum+Math.max(0,Number(input.value)||0)*num(l.price);},0);$('#returnTotal').textContent=money(total,invoice.currency);};
+  $('#modalBody').querySelectorAll('.return-qty').forEach(input=>input.addEventListener('input',updateTotal));
+  const settlementSelect=$('#returnSettlement'),accountField=$('#returnAccountField');
+  const toggleAccount=()=>accountField.style.display=settlementSelect.value==='cash'?'':'none';settlementSelect.addEventListener('change',toggleAccount);toggleAccount();updateTotal();
 };
 window.removeReturn=async(returnStore,id)=>{
   const record=(await all(returnStore)).find(x=>Number(x.id)===Number(id));if(!record)return;
-  if(!confirm('سيتم حذف المردود وعكس أثره على المخزون وكشف الحساب والصندوق. هل تريد المتابعة؟'))return;
+  if(!confirm('سيتم حذف المردود وعكس أثره على المخزون والأرصدة المحسوبة. هل تريد المتابعة؟'))return;
   const isSale=returnStore==='salesReturns',products=await all('products');
   for(const l of record.lines||[]){const product=products.find(p=>Number(p.id)===Number(l.productId));if(!product)continue;product.qty+=isSale?-num(l.qty):num(l.qty);await put('products',product);}
   await del(returnStore,Number(id));toast('تم حذف المردود وعكس أثره');await render();

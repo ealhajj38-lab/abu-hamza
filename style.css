@@ -949,3 +949,9 @@ body.auth-locked .topbar,body.auth-locked .shell{visibility:hidden}
 .import-errors{background:#fff5f3;border:1px solid #efc8c1;border-radius:9px;padding:10px;margin-top:12px;color:#8c3024;font-size:12px}
 .import-errors ul{margin:7px 0;padding-right:20px}
 @media(max-width:520px){.inventory-actions>*{flex:1 1 100%}}
+
+/* v34: وضوح أزرار إجراءات الفواتير والمردودات */
+.table-wrap td:last-child{min-width:210px;white-space:normal}
+.table-wrap td:last-child .btn{margin:2px 1px;white-space:nowrap}
+#returnEditor .return-qty{min-width:76px;text-align:center}
+#returnEditor .panel{margin-bottom:12px}
