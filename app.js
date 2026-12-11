@@ -2015,7 +2015,7 @@ async function ledger(kind,id){
 
     receipts.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='customers')).forEach(record=>rows.push({type:'سند قبض',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     payments.filter(x=>x.partyId===id&&x.partyType==='customers').forEach(record=>rows.push({type:'سند صرف للعميل',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
-    returns.filter(r=>r.partyId===id&&(!r.settlement||r.settlement==='account')).forEach(record=>rows.push({type:'مردود مبيعات (تسوية على حساب العميل)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب العميل',ref:record}));
+    returns.filter(r=>r.partyId===id&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مبيعات (تسوية على حساب العميل)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب العميل',ref:record}));
 
   }else if(kind==='suppliers'){
 
@@ -2040,7 +2040,7 @@ async function ledger(kind,id){
     payments.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='suppliers')).forEach(record=>rows.push({type:'سند صرف',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     receipts.filter(x=>x.partyId===id&&x.partyType==='suppliers').forEach(record=>rows.push({type:'سند قبض من المورد',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
 
-    returns.filter(r=>r.partyId===id&&(!r.settlement||r.settlement==='account')).forEach(record=>rows.push({type:'مردود مشتريات (تسوية على حساب المورد)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب المورد',ref:record}));
+    returns.filter(r=>r.partyId===id&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مشتريات (تسوية على حساب المورد)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب المورد',ref:record}));
 
   }else if(kind==='employees'){
 
@@ -2817,10 +2817,8 @@ window.renderCashBalances=async()=>{
         العملة: ${esc(curName(account.currency))}
       </p>
 
-      <button class="btn light"
-        onclick="cashStatement(${account.id})">
-        كشف حركة الحساب
-      </button>
+      <button class="btn light" onclick="cashStatement(${account.id})">عرض كشف الحساب</button>
+      <button class="btn" onclick="printCashStatement(${account.id})">طباعة كشف</button>
 
     </div>
 
@@ -2840,12 +2838,9 @@ window.cashStatement=async id=>{
 
   if(!account)return;
 
-  const [sales,receipts,payments,expenses,transfers]=await Promise.all([
-    all('sales'),
-    all('receipts'),
-    all('payments'),
-    all('expenses'),
-    all('cashTransfers')
+  const [sales,receipts,payments,expenses,transfers,salesReturns,purchaseReturns,purchases]=await Promise.all([
+    all('sales'), all('receipts'), all('payments'), all('expenses'),
+    all('cashTransfers'), all('salesReturns'), all('purchaseReturns'), all('purchases')
   ]);
 
   const rows=[];
@@ -2918,6 +2913,25 @@ window.cashStatement=async id=>{
       minus:num(record.amount)
     });
 
+  });
+
+  // مردود المبيعات المدفوع من هذا الحساب: خروج نقدي من الصندوق/البنك.
+  salesReturns.forEach(record=>{
+    if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
+    rows.push({date:record.date,type:'مردود مبيعات (رد نقدي)',description:`مردود رقم ${record.id} من فاتورة بيع ${record.originalInvoiceId} - ${record.partyName||''}`,plus:0,minus:num(record.cashAmount||record.total)});
+  });
+  // مردود المشتريات المستلم نقداً: دخول نقدي إلى الحساب.
+  purchaseReturns.forEach(record=>{
+    if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
+    rows.push({date:record.date,type:'مردود مشتريات (استرداد نقدي)',description:`مردود رقم ${record.id} من فاتورة شراء ${record.originalInvoiceId} - ${record.partyName||''}`,plus:num(record.cashAmount||record.total),minus:0});
+  });
+
+  // فواتير الشراء المدفوعة مباشرة من حساب مالي، إن كانت بيانات الدفع محفوظة بالفاتورة.
+  purchases.forEach(invoice=>{
+    if(invoice.currency!==account.currency)return;
+    (invoice.payments||[]).forEach(payment=>{
+      if(Number(payment.accountId)===Number(account.id)) rows.push({date:invoice.date,type:'دفع فاتورة شراء',description:`فاتورة شراء رقم ${invoice.id} - ${invoice.partyName||''}`,plus:0,minus:num(payment.amount)});
+    });
   });
 
   transfers.forEach(record=>{
@@ -3004,12 +3018,9 @@ window.printCashStatement=async id=>{
 
   if(!account)return;
 
-  const [sales,receipts,payments,expenses,transfers]=await Promise.all([
-    all('sales'),
-    all('receipts'),
-    all('payments'),
-    all('expenses'),
-    all('cashTransfers')
+  const [sales,receipts,payments,expenses,transfers,salesReturns,purchaseReturns,purchases]=await Promise.all([
+    all('sales'), all('receipts'), all('payments'), all('expenses'),
+    all('cashTransfers'), all('salesReturns'), all('purchaseReturns'), all('purchases')
   ]);
 
   const rows=[];
@@ -3074,6 +3085,25 @@ window.printCashStatement=async id=>{
         minus:num(record.amount)
       });
     }
+  });
+
+  // مردود المبيعات المدفوع من هذا الحساب: خروج نقدي من الصندوق/البنك.
+  salesReturns.forEach(record=>{
+    if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
+    rows.push({date:record.date,type:'مردود مبيعات (رد نقدي)',description:`مردود رقم ${record.id} من فاتورة بيع ${record.originalInvoiceId} - ${record.partyName||''}`,plus:0,minus:num(record.cashAmount||record.total)});
+  });
+  // مردود المشتريات المستلم نقداً: دخول نقدي إلى الحساب.
+  purchaseReturns.forEach(record=>{
+    if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
+    rows.push({date:record.date,type:'مردود مشتريات (استرداد نقدي)',description:`مردود رقم ${record.id} من فاتورة شراء ${record.originalInvoiceId} - ${record.partyName||''}`,plus:num(record.cashAmount||record.total),minus:0});
+  });
+
+  // فواتير الشراء المدفوعة مباشرة من حساب مالي، إن كانت بيانات الدفع محفوظة بالفاتورة.
+  purchases.forEach(invoice=>{
+    if(invoice.currency!==account.currency)return;
+    (invoice.payments||[]).forEach(payment=>{
+      if(Number(payment.accountId)===Number(account.id)) rows.push({date:invoice.date,type:'دفع فاتورة شراء',description:`فاتورة شراء رقم ${invoice.id} - ${invoice.partyName||''}`,plus:0,minus:num(payment.amount)});
+    });
   });
 
   transfers.forEach(record=>{
