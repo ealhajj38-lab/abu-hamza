@@ -1199,7 +1199,7 @@ window.invoiceForm=async(store,editId=null)=>{
 
       <h3>بيانات الفاتورة</h3>
 
-      ${isSale?`<div class="field"><label>نوع الفاتورة</label><select name="saleType" id="saleType"><option value="cash">نقد</option><option value="credit">آجل</option></select></div><div id="cashCustomerFields"><div class="field"><label>اسم العميل النقدي أو رقمه التسلسلي</label><input name="cashCustomerLookup" id="cashCustomerLookup" list="cashCustomerOptions" placeholder="اكتب الاسم أو الرقم" autocomplete="off"><datalist id="cashCustomerOptions"></datalist><small class="hint">العميل النقدي يُحفظ في سجل مستقل ولا يضاف إلى صفحة العملاء.</small></div></div><div id="creditCustomerFields" hidden>${sel('العميل','partyId',people.map(person=>[person.id,person.name]))}</div>`:sel('المورد','partyId',people.map(person=>[person.id,person.name]))}
+      ${isSale?`<div class="field"><label>نوع الفاتورة</label><select name="saleType" id="saleType"><option value="cash">نقد</option><option value="credit">آجل</option></select></div><div id="cashCustomerFields"><div class="form-grid" dir="rtl"><div class="field"><label>رقم العميل النقدي</label><input name="cashCustomerIdLookup" id="cashCustomerIdLookup" inputmode="numeric" placeholder="الرقم التسلسلي" autocomplete="off"></div><div class="field"><label>اسم العميل النقدي</label><input name="cashCustomerNameLookup" id="cashCustomerNameLookup" list="cashCustomerOptions" placeholder="اكتب اسم العميل" autocomplete="off"><datalist id="cashCustomerOptions"></datalist></div></div><small class="hint">اكتب الاسم ليظهر رقمه، أو أدخل الرقم ليظهر الاسم. العميل النقدي لا يُضاف إلى صفحة العملاء.</small></div><div id="creditCustomerFields" hidden>${sel('العميل','partyId',people.map(person=>[person.id,person.name]))}</div>`:sel('المورد','partyId',people.map(person=>[person.id,person.name]))}
 
       <div class="form-grid">
         ${field('تاريخ الفاتورة','date','date',old?.date||today(),true)}
@@ -1425,12 +1425,16 @@ window.invoiceForm=async(store,editId=null)=>{
       let party=null, cashCustomer=null;
       const saleType=isSale?(form.get('saleType')||'cash'):'credit';
       if(isSale&&saleType==='cash'){
-        const lookup=String(form.get('cashCustomerLookup')||'').trim();
-        if(!lookup)throw Error('أدخل اسم العميل النقدي أو رقمه');
+        const enteredId=String(form.get('cashCustomerIdLookup')||'').trim();
+        const enteredName=String(form.get('cashCustomerNameLookup')||'').trim();
+        if(!enteredId&&!enteredName)throw Error('أدخل رقم العميل النقدي أو اسمه');
         const cashList=await all('cashCustomers');
-        cashCustomer=cashList.find(x=>String(x.id)===lookup||x.name.trim().toLowerCase()===lookup.toLowerCase());
-        if(!cashCustomer){
-          const name=lookup;
+        if(enteredId){
+          cashCustomer=cashList.find(x=>String(x.id)===enteredId);
+          if(!cashCustomer)throw Error('رقم العميل النقدي غير موجود؛ أدخل اسم العميل لإنشاء رقم جديد');
+          if(enteredName&&cashCustomer.name.trim().toLowerCase()!==enteredName.toLowerCase())throw Error('رقم العميل لا يطابق الاسم المحدد');
+        }else{
+          const name=enteredName;
           cashCustomer=cashList.find(x=>x.name.trim().toLowerCase()===name.toLowerCase());
           if(!cashCustomer){const id=await add('cashCustomers',{name,createdAt:new Date().toISOString()});cashCustomer={id,name};}
         }
@@ -1570,11 +1574,19 @@ window.invoiceForm=async(store,editId=null)=>{
 
   if(isSale){
     form.elements.saleType.value=old?.saleType||(old?.cashCustomerId?'cash':(old?.partyId?'credit':'cash'));
-    form.elements.cashCustomerLookup.value=old?.cashCustomerName||old?.partyName||'';
+    form.elements.cashCustomerNameLookup.value=old?.cashCustomerName||old?.partyName||'';
+    form.elements.cashCustomerIdLookup.value=old?.cashCustomerId||'';
     if(form.elements.partyId)form.elements.partyId.value=old?.partyId??people[0]?.id??'';
-    const refreshSaleMode=()=>{const cash=form.elements.saleType.value==='cash';$('#cashCustomerFields').hidden=!cash;$('#creditCustomerFields').hidden=cash;form.elements.cashCustomerLookup.required=cash;if(form.elements.partyId)form.elements.partyId.required=!cash;};
+    let cashCustomerCache=[];
+    const matchCashName=()=>{const name=form.elements.cashCustomerNameLookup.value.trim().toLowerCase();const found=cashCustomerCache.find(x=>x.name.trim().toLowerCase()===name);form.elements.cashCustomerIdLookup.value=found?String(found.id):'';};
+    const matchCashId=()=>{const id=form.elements.cashCustomerIdLookup.value.trim();const found=cashCustomerCache.find(x=>String(x.id)===id);form.elements.cashCustomerNameLookup.value=found?found.name:'';};
+    form.elements.cashCustomerNameLookup.addEventListener('change',matchCashName);
+    form.elements.cashCustomerNameLookup.addEventListener('blur',matchCashName);
+    form.elements.cashCustomerIdLookup.addEventListener('change',matchCashId);
+    form.elements.cashCustomerIdLookup.addEventListener('blur',matchCashId);
+    const refreshSaleMode=()=>{const cash=form.elements.saleType.value==='cash';$('#cashCustomerFields').hidden=!cash;$('#creditCustomerFields').hidden=cash;form.elements.cashCustomerNameLookup.required=cash;if(form.elements.partyId)form.elements.partyId.required=!cash;};
     form.elements.saleType.addEventListener('change',refreshSaleMode);refreshSaleMode();
-    (async()=>{const list=await all('cashCustomers');$('#cashCustomerOptions').innerHTML=list.map(x=>`<option value="${esc(x.name)}"></option><option value="${x.id}"></option>`).join('');})();
+    (async()=>{cashCustomerCache=await all('cashCustomers');$('#cashCustomerOptions').innerHTML=cashCustomerCache.map(x=>`<option value="${esc(x.name)}"></option>`).join('');const oldName=form.elements.cashCustomerNameLookup.value;if(oldName)matchCashName();})();
   }else form.elements.partyId.value=old?.partyId??people[0].id;
 
   form.elements.currency.value=
