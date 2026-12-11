@@ -471,8 +471,15 @@ async function calculateCashBalances(){
     expenses.forEach(record=>{
       if(record.currency===account.currency && Number(record.accountId)===Number(account.id)) balance-=num(record.amount);
     });
-    salesReturns.forEach(record=>{if(record.currency===account.currency&&Number(record.accountId)===Number(account.id))balance-=num(record.cashAmount);});
-    purchaseReturns.forEach(record=>{if(record.currency===account.currency&&Number(record.accountId)===Number(account.id))balance+=num(record.cashAmount);});
+    // النقد المرتجع يؤثر في الحساب المالي المختار فقط، ولا يؤثر على حساب الطرف.
+    salesReturns.forEach(record=>{
+      const amount=num(record.cashAmount)||((record.settlement==='cash')?num(record.total):0);
+      if(record.settlement==='cash' && record.currency===account.currency && Number(record.accountId)===Number(account.id)) balance-=amount;
+    });
+    purchaseReturns.forEach(record=>{
+      const amount=num(record.cashAmount)||((record.settlement==='cash')?num(record.total):0);
+      if(record.settlement==='cash' && record.currency===account.currency && Number(record.accountId)===Number(account.id)) balance+=amount;
+    });
 
     transfers.forEach(record=>{
       if(record.currency!==account.currency)return;
@@ -841,21 +848,15 @@ async function render(){
 
   }else if(page==='cash'){
     const accounts=await calculateCashBalances();
-
-    root.innerHTML=
-      head('الصناديق والبنوك','＋ إضافة حساب','cashForm()')+`<button class="btn light" onclick="cashTransferForm()">تحويل بين الحسابات</button>`+
-      table(
-        ['الرقم','اسم الحساب','النوع','العملة','الرصيد'],
-        accounts.map(account=>`
-          <tr>
-            <td>${account.id}</td>
-            <td>${esc(account.name)}</td>
-            <td>${esc(account.type)}</td>
-            <td>${account.currency}</td>
-            <td><b>${moneyWithCurrency(account.balance,account.currency)}</b></td>
-          </tr>
-        `).join('')
-      );
+    root.innerHTML=head('الصناديق والبنوك','＋ إضافة حساب','cashForm()')+
+      `<button class="btn light" onclick="cashTransferForm()">تحويل بين الحسابات</button>`+
+      (accounts.length?accounts.map(account=>`<div class="panel" style="margin-top:14px">
+        <div class="section-head"><h3>${esc(account.name)}</h3><span class="pill">${account.type==='bank'?'بنك':account.type==='mada'?'مدى':account.type==='transfer'?'تحويلات':'صندوق'}</span></div>
+        <h2>${moneyWithCurrency(account.balance,account.currency)}</h2>
+        <p class="hint">الرصيد الافتتاحي: ${moneyWithCurrency(account.openingBalance,account.currency)} · العملة: ${esc(curName(account.currency))}</p>
+        <button class="btn light" onclick="cashStatement(${Number(account.id)})">عرض كشف الحساب</button>
+        <button class="btn" onclick="printCashStatement(${Number(account.id)})">طباعة كشف</button>
+      </div>`).join(''):`<div class="empty">لا توجد حسابات مالية حتى الآن</div>`);
   }
   normalizeVisibleDigits(root);
 }/* =====================================
@@ -2015,7 +2016,7 @@ async function ledger(kind,id){
 
     receipts.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='customers')).forEach(record=>rows.push({type:'سند قبض',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     payments.filter(x=>x.partyId===id&&x.partyType==='customers').forEach(record=>rows.push({type:'سند صرف للعميل',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
-    returns.filter(r=>r.partyId===id&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مبيعات (تسوية على حساب العميل)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب العميل',ref:record}));
+    returns.filter(r=>r.partyId===id&&r.settlement!=='cash'&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مبيعات (تسوية على حساب العميل)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب العميل',ref:record}));
 
   }else if(kind==='suppliers'){
 
@@ -2040,7 +2041,7 @@ async function ledger(kind,id){
     payments.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='suppliers')).forEach(record=>rows.push({type:'سند صرف',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     receipts.filter(x=>x.partyId===id&&x.partyType==='suppliers').forEach(record=>rows.push({type:'سند قبض من المورد',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
 
-    returns.filter(r=>r.partyId===id&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مشتريات (تسوية على حساب المورد)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب المورد',ref:record}));
+    returns.filter(r=>r.partyId===id&&r.settlement!=='cash'&&(r.settlement==='account'||!r.settlement)).forEach(record=>rows.push({type:'مردود مشتريات (تسوية على حساب المورد)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب المورد',ref:record}));
 
   }else if(kind==='employees'){
 
@@ -2685,88 +2686,7 @@ window.cashTransferForm=async()=>{
    حساب أرصدة الصناديق والبنوك
 ===================================== */
 
-window.calculateCashBalances=async()=>{
-
-  const accounts=await all('cashAccounts');
-
-  const [sales,receipts,payments,expenses,transfers]=await Promise.all([
-    all('sales'),
-    all('receipts'),
-    all('payments'),
-    all('expenses'),
-    all('cashTransfers')
-  ]);
-
-  return accounts.map(account=>{
-
-    let balance=num(account.openingBalance);
-
-    /*
-      تحصيلات فواتير البيع.
-    */
-    sales.forEach(invoice=>{
-
-      if(invoice.currency!==account.currency)return;
-
-      (invoice.payments||[]).forEach(payment=>{
-
-        if(Number(payment.accountId)===Number(account.id)){
-          balance+=num(payment.amount);
-        }
-
-      });
-    });
-
-    /*
-      سندات القبض.
-    */
-    receipts.forEach(record=>{
-
-      if(
-        Number(record.accountId)===Number(account.id)&&
-        record.currency===account.currency
-      ){
-        balance+=num(record.amount);
-      }
-
-    });
-
-    /*
-      سندات الصرف.
-    */
-    payments.forEach(record=>{
-
-      if(
-        Number(record.accountId)===Number(account.id)&&
-        record.currency===account.currency
-      ){
-        balance-=num(record.amount);
-      }
-
-    });
-
-    /*
-      المصروفات.
-    */
-    expenses.forEach(record=>{
-
-      if(
-        Number(record.accountId)===Number(account.id)&&
-        record.currency===account.currency
-      ){
-        balance-=num(record.amount);
-      }
-
-    });
-
-    return{
-      ...account,
-      balance
-    };
-
-  });
-};
-
+window.calculateCashBalances=async()=>calculateCashBalances();
 
 /* =====================================
    عرض أرصدة الصناديق والبنوك
@@ -2918,12 +2838,12 @@ window.cashStatement=async id=>{
   // مردود المبيعات المدفوع من هذا الحساب: خروج نقدي من الصندوق/البنك.
   salesReturns.forEach(record=>{
     if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
-    rows.push({date:record.date,type:'مردود مبيعات (رد نقدي)',description:`مردود رقم ${record.id} من فاتورة بيع ${record.originalInvoiceId} - ${record.partyName||''}`,plus:0,minus:num(record.cashAmount||record.total)});
+    rows.push({date:record.date,type:'مردود مبيعات (رد نقدي)',description:`مردود رقم ${record.id} من فاتورة بيع ${record.originalInvoiceId} - ${record.partyName||''}`,plus:0,minus:(num(record.cashAmount)||num(record.total))});
   });
   // مردود المشتريات المستلم نقداً: دخول نقدي إلى الحساب.
   purchaseReturns.forEach(record=>{
     if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
-    rows.push({date:record.date,type:'مردود مشتريات (استرداد نقدي)',description:`مردود رقم ${record.id} من فاتورة شراء ${record.originalInvoiceId} - ${record.partyName||''}`,plus:num(record.cashAmount||record.total),minus:0});
+    rows.push({date:record.date,type:'مردود مشتريات (استرداد نقدي)',description:`مردود رقم ${record.id} من فاتورة شراء ${record.originalInvoiceId} - ${record.partyName||''}`,plus:(num(record.cashAmount)||num(record.total)),minus:0});
   });
 
   // فواتير الشراء المدفوعة مباشرة من حساب مالي، إن كانت بيانات الدفع محفوظة بالفاتورة.
@@ -3090,12 +3010,12 @@ window.printCashStatement=async id=>{
   // مردود المبيعات المدفوع من هذا الحساب: خروج نقدي من الصندوق/البنك.
   salesReturns.forEach(record=>{
     if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
-    rows.push({date:record.date,type:'مردود مبيعات (رد نقدي)',description:`مردود رقم ${record.id} من فاتورة بيع ${record.originalInvoiceId} - ${record.partyName||''}`,plus:0,minus:num(record.cashAmount||record.total)});
+    rows.push({date:record.date,type:'مردود مبيعات (رد نقدي)',description:`مردود رقم ${record.id} من فاتورة بيع ${record.originalInvoiceId} - ${record.partyName||''}`,plus:0,minus:(num(record.cashAmount)||num(record.total))});
   });
   // مردود المشتريات المستلم نقداً: دخول نقدي إلى الحساب.
   purchaseReturns.forEach(record=>{
     if(record.currency!==account.currency || record.settlement!=='cash' || Number(record.accountId)!==Number(account.id))return;
-    rows.push({date:record.date,type:'مردود مشتريات (استرداد نقدي)',description:`مردود رقم ${record.id} من فاتورة شراء ${record.originalInvoiceId} - ${record.partyName||''}`,plus:num(record.cashAmount||record.total),minus:0});
+    rows.push({date:record.date,type:'مردود مشتريات (استرداد نقدي)',description:`مردود رقم ${record.id} من فاتورة شراء ${record.originalInvoiceId} - ${record.partyName||''}`,plus:(num(record.cashAmount)||num(record.total)),minus:0});
   });
 
   // فواتير الشراء المدفوعة مباشرة من حساب مالي، إن كانت بيانات الدفع محفوظة بالفاتورة.
