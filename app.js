@@ -2015,7 +2015,7 @@ async function ledger(kind,id){
 
     receipts.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='customers')).forEach(record=>rows.push({type:'سند قبض',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     payments.filter(x=>x.partyId===id&&x.partyType==='customers').forEach(record=>rows.push({type:'سند صرف للعميل',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
-    returns.filter(r=>r.partyId===id).forEach(record=>rows.push({type:'مردود مبيعات',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:record.settlementAccountName||'تسوية على الحساب',ref:record}));
+    returns.filter(r=>r.partyId===id&&(!r.settlement||r.settlement==='account')).forEach(record=>rows.push({type:'مردود مبيعات (تسوية على حساب العميل)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب العميل',ref:record}));
 
   }else if(kind==='suppliers'){
 
@@ -2040,7 +2040,7 @@ async function ledger(kind,id){
     payments.filter(x=>x.partyId===id&&(!x.partyType||x.partyType==='suppliers')).forEach(record=>rows.push({type:'سند صرف',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
     receipts.filter(x=>x.partyId===id&&x.partyType==='suppliers').forEach(record=>rows.push({type:'سند قبض من المورد',id:record.id,date:record.date,currency:record.currency,plus:record.amount,minus:0,accountName:record.accountName,ref:record}));
 
-    returns.filter(r=>r.partyId===id).forEach(record=>rows.push({type:kind==='customers'?'مردود مبيعات':'مردود مشتريات',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:record.settlementAccountName||'تسوية على الحساب',ref:record}));
+    returns.filter(r=>r.partyId===id&&(!r.settlement||r.settlement==='account')).forEach(record=>rows.push({type:'مردود مشتريات (تسوية على حساب المورد)',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.total,accountName:'حساب المورد',ref:record}));
 
   }else if(kind==='employees'){
 
