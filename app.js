@@ -426,7 +426,7 @@ async function cashAccountOptions(currency=null){
   لا نخزن الرصيد داخل الحساب حتى لا يتكرر
   احتساب الحركة عند تعديل أو حذف المستند.
 */
-async function calculateCashBalances(){
+async function computeCashBalances(){
   const [
     accounts,sales,receipts,payments,expenses,transfers,salesReturns,purchaseReturns
   ]=await Promise.all([
@@ -516,7 +516,7 @@ async function render(){
       all('products'),
       all('sales'),
       all('purchases'),
-      calculateCashBalances()
+      computeCashBalances()
     ]);
 
     root.innerHTML=`
@@ -848,7 +848,7 @@ async function render(){
     };
 
   }else if(page==='cash'){
-    const accounts=await calculateCashBalances();
+    const accounts=await computeCashBalances();
     root.innerHTML=head('الصناديق والبنوك','＋ إضافة حساب','cashForm()')+
       `<button class="btn light" onclick="cashTransferForm()">تحويل بين الحسابات</button>`+
       (accounts.length?accounts.map(account=>`<div class="panel" style="margin-top:14px">
@@ -2687,7 +2687,7 @@ window.cashTransferForm=async()=>{
    حساب أرصدة الصناديق والبنوك
 ===================================== */
 
-window.calculateCashBalances=async()=>calculateCashBalances();
+window.calculateCashBalances=async()=>computeCashBalances();
 
 /* =====================================
    عرض أرصدة الصناديق والبنوك
@@ -2695,7 +2695,7 @@ window.calculateCashBalances=async()=>calculateCashBalances();
 
 window.renderCashBalances=async()=>{
 
-  const accounts=await calculateCashBalances();
+  const accounts=await computeCashBalances();
 
   const container=$('#cashBalances');
 
