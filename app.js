@@ -1,9 +1,9 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=7; // v41: منع حذف الفاتورة المرتبطة بمردود وفصل قيد التسوية
+const DB='abu_hamza_db', VER=8; // v43: منع حذف الفاتورة المرتبطة بمردود وفصل قيد التسوية
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
-  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns'
+  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns','cashCustomers'
 ];
 
 const currencies=[
@@ -1174,10 +1174,7 @@ window.invoiceForm=async(store,editId=null)=>{
     return;
   }
 
-  if(!people.length){
-    toast(isSale?'أضف عميلاً أولاً':'أضف مورداً أولاً');
-    return;
-  }
+  if(!people.length&&!isSale){toast('أضف مورداً أولاً');return;}
 
   if(!products.length){
     toast('أضف أصناف المخزون أولاً');
@@ -1202,11 +1199,7 @@ window.invoiceForm=async(store,editId=null)=>{
 
       <h3>بيانات الفاتورة</h3>
 
-      ${sel(
-        isSale?'العميل':'المورد',
-        'partyId',
-        people.map(person=>[person.id,person.name])
-      )}
+      ${isSale?`<div class="field"><label>نوع الفاتورة</label><select name="saleType" id="saleType"><option value="cash">نقد</option><option value="credit">آجل</option></select></div><div id="cashCustomerFields"><div class="field"><label>اسم العميل النقدي أو رقمه التسلسلي</label><input name="cashCustomerLookup" id="cashCustomerLookup" list="cashCustomerOptions" placeholder="اكتب الاسم أو الرقم" autocomplete="off"><datalist id="cashCustomerOptions"></datalist><small class="hint">العميل النقدي يُحفظ في سجل مستقل ولا يضاف إلى صفحة العملاء.</small></div></div><div id="creditCustomerFields" hidden>${sel('العميل','partyId',people.map(person=>[person.id,person.name]))}</div>`:sel('المورد','partyId',people.map(person=>[person.id,person.name]))}
 
       <div class="form-grid">
         ${field('تاريخ الفاتورة','date','date',old?.date||today(),true)}
@@ -1286,7 +1279,7 @@ window.invoiceForm=async(store,editId=null)=>{
 
             <p class="hint">
               يمكنك توزيع مبلغ الفاتورة على أكثر من صندوق أو بنك.
-              أي مبلغ غير محصل يبقى ديناً على العميل.
+              الفاتورة إما نقدية مدفوعة بالكامل أو آجلة على حساب عميل مسجل.
             </p>
 
             <div id="salePayments"></div>
@@ -1429,12 +1422,22 @@ window.invoiceForm=async(store,editId=null)=>{
 
       if(!isSale&&(!String(form.get('supplierInvoiceNo')||'').trim()||!form.get('supplierInvoiceDate')))throw Error('رقم فاتورة المورد وتاريخها إلزاميان');
 
-      const party=people.find(
-        person=>person.id===Number(form.get('partyId'))
-      );
-
-      if(!party){
-        throw Error('اختر العميل أو المورد');
+      let party=null, cashCustomer=null;
+      const saleType=isSale?(form.get('saleType')||'cash'):'credit';
+      if(isSale&&saleType==='cash'){
+        const lookup=String(form.get('cashCustomerLookup')||'').trim();
+        if(!lookup)throw Error('أدخل اسم العميل النقدي أو رقمه');
+        const cashList=await all('cashCustomers');
+        cashCustomer=cashList.find(x=>String(x.id)===lookup||x.name.trim().toLowerCase()===lookup.toLowerCase());
+        if(!cashCustomer){
+          const name=lookup;
+          cashCustomer=cashList.find(x=>x.name.trim().toLowerCase()===name.toLowerCase());
+          if(!cashCustomer){const id=await add('cashCustomers',{name,createdAt:new Date().toISOString()});cashCustomer={id,name};}
+        }
+        party={id:null,name:cashCustomer.name,kind:'cash'};
+      }else{
+        party=people.find(person=>person.id===Number(form.get('partyId')));
+        if(!party)throw Error('اختر العميل أو المورد');
       }
 
       /*
@@ -1472,10 +1475,8 @@ window.invoiceForm=async(store,editId=null)=>{
           paid+=payment.amount;
         }
 
-        if(paid>total+0.001){
-          throw Error('مجموع التحصيل أكبر من إجمالي الفاتورة');
-        }
-
+        if(paid>total+0.001)throw Error('مجموع التحصيل أكبر من إجمالي الفاتورة');
+        if(saleType==='cash'&&Math.abs(paid-total)>0.001)throw Error('الفاتورة النقدية يجب أن تكون مدفوعة بالكامل');
         salePayments=salePayments.map(payment=>{
           const account=accounts.find(
             x=>x.id===payment.accountId
@@ -1522,6 +1523,9 @@ window.invoiceForm=async(store,editId=null)=>{
         ...(old||{}),
         partyId:party.id,
         partyName:party.name,
+        saleType:isSale?saleType:undefined,
+        cashCustomerId:isSale&&cashCustomer?cashCustomer.id:null,
+        cashCustomerName:isSale&&cashCustomer?cashCustomer.name:null,
         date:form.get('date'),
         supplierInvoiceNo:isSale?'':String(form.get('supplierInvoiceNo')||'').trim(),
         supplierInvoiceDate:isSale?'':(form.get('supplierInvoiceDate')||''),
@@ -1564,8 +1568,14 @@ window.invoiceForm=async(store,editId=null)=>{
   /* تعبئة البيانات القديمة */
   const form=$('#invForm');
 
-  form.elements.partyId.value=
-    old?.partyId??people[0].id;
+  if(isSale){
+    form.elements.saleType.value=old?.saleType||(old?.cashCustomerId?'cash':(old?.partyId?'credit':'cash'));
+    form.elements.cashCustomerLookup.value=old?.cashCustomerName||old?.partyName||'';
+    if(form.elements.partyId)form.elements.partyId.value=old?.partyId??people[0]?.id??'';
+    const refreshSaleMode=()=>{const cash=form.elements.saleType.value==='cash';$('#cashCustomerFields').hidden=!cash;$('#creditCustomerFields').hidden=cash;form.elements.cashCustomerLookup.required=cash;if(form.elements.partyId)form.elements.partyId.required=!cash;};
+    form.elements.saleType.addEventListener('change',refreshSaleMode);refreshSaleMode();
+    (async()=>{const list=await all('cashCustomers');$('#cashCustomerOptions').innerHTML=list.map(x=>`<option value="${esc(x.name)}"></option><option value="${x.id}"></option>`).join('');})();
+  }else form.elements.partyId.value=old?.partyId??people[0].id;
 
   form.elements.currency.value=
     old?.currency||'SAR';
@@ -1827,12 +1837,20 @@ window.invoiceForm=async(store,editId=null)=>{
       };
 
       row.querySelector('[name=paymentAmount]').oninput=calcTotal;
+      updatePaymentInputs();
+    }
+    function updatePaymentInputs(){
+      const rows=[...$('#salePayments').querySelectorAll('.payment-row')];
+      const multi=rows.length>1;
+      rows.forEach(row=>{const input=row.querySelector('[name=paymentAmount]');input.closest('.field').hidden=!multi;if(!multi)input.value=String(num($('#invTotal')?.textContent||0));});
+      calcTotal();
     }
 
-    (old?.payments||[]).forEach(addPaymentRow);
+    if((old?.payments||[]).length)(old.payments||[]).forEach(addPaymentRow);
+    else addPaymentRow();
 
     $('#addSalePayment').onclick=()=>{
-      addPaymentRow();
+      addPaymentRow();updatePaymentInputs();
     };
 
     form.elements.currency.addEventListener('change',()=>{
@@ -1897,6 +1915,11 @@ window.calcTotal=()=>{
   $('#taxAmount').textContent=money(tax,currency);
   $('#invTotal').textContent=money(total,currency);
 
+  /* صف تحصيل واحد: إجمالي الفاتورة تلقائيًا دون إدخال المبلغ */
+  if($('#salePayments')){
+    const rows=[...$('#salePayments').querySelectorAll('.payment-row')];
+    if(rows.length===1&&$('#invForm')?.elements.saleType?.value==='cash')rows[0].querySelector('[name=paymentAmount]').value=String(total);
+  }
   /* تحديث المدفوع والمتبقي في فاتورة البيع */
   if($('#salePayments')){
 
