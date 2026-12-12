@@ -1,5 +1,5 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=9; // v43: منع حذف الفاتورة المرتبطة بمردود وفصل قيد التسوية
+const DB='abu_hamza_db', VER=9; // v51: تنظيم واجهة القيود وإصلاح تكرار الحسابات المالية
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
@@ -2013,24 +2013,33 @@ function journalAccountKey(type,id){return `${type}:${id}`;}
 async function journalAccounts(currency){
  const [cash,customers,suppliers,employees]=await Promise.all([all('cashAccounts'),all('customers'),all('suppliers'),all('employees')]);
  return [
-  ...cash.filter(x=>x.currency===currency).map(x=>({type:'cash',id:x.id,name:`صندوق/بنك: ${x.name}`})),
-  ...customers.map(x=>({type:'customers',id:x.id,name:`عميل: ${x.name}`})),
-  ...suppliers.map(x=>({type:'suppliers',id:x.id,name:`مورد: ${x.name}`})),
-  ...employees.map(x=>({type:'employees',id:x.id,name:`موظف: ${x.name}`})),
-  {type:'expense',id:0,name:'حساب المصروفات'}
+  ...cash.filter(x=>x.currency===currency).map(x=>({type:'cash',id:x.id,name:x.name})),
+  ...customers.map(x=>({type:'customers',id:x.id,name:x.name})),
+  ...suppliers.map(x=>({type:'suppliers',id:x.id,name:x.name})),
+  ...employees.map(x=>({type:'employees',id:x.id,name:x.name})),
+  {type:'expense',id:0,name:'المصروفات'}
  ];
+}
+function journalSideHtml(side,title,type='cash',id=''){
+ return `<section class="journal-side" data-side="${side}" style="border:1px solid #dce6df;border-radius:12px;padding:12px;margin:8px 0"><h3>${title}</h3><div class="form-grid"><div class="field"><label>نوع الحساب</label><select name="${side}Type" required><option value="cash">صندوق أو بنك</option><option value="customers">عميل</option><option value="suppliers">مورد</option><option value="employees">موظف</option><option value="expense">المصروفات</option></select></div><div class="field journal-pick"><label>اختر الحساب</label><input name="${side}Search" list="${side}Choices" autocomplete="off" placeholder="ابدأ بكتابة الاسم"><datalist id="${side}Choices"></datalist></div></div></section>`;
 }
 window.journalForm=async(editId=null)=>{
  const old=editId?(await all('journals')).find(x=>Number(x.id)===Number(editId)):null;
- const currency=old?.currency||currencies[0][0], accounts=await journalAccounts(currency);
- if(accounts.length<2){toast('لا توجد حسابات كافية لإنشاء القيد');return;}
- const options=accounts.map(a=>[journalAccountKey(a.type,a.id),a.name]);
- modal(old?'تعديل قيد يومية':'قيد يومية',`<form id="journalForm"><div class="form-grid">${field('التاريخ','date','date',old?.date||today(),true)}${sel('العملة','currency',currencies)}</div><div class="form-grid"><div class="field"><label>الحساب المدين</label><select name="debit" required>${opts(options)}</select></div><div class="field"><label>الحساب الدائن</label><select name="credit" required>${opts(options)}</select></div></div><div class="form-grid">${field('المبلغ','amount','number',old?.amount??'',true)}${field('البيان','note','text',old?.note||'',true)}</div><div class="form-actions"><button class="btn" type="submit" value="save">حفظ القيد</button><button class="btn gold" type="submit" value="print">حفظ وطباعة</button></div></form>`,async(form,el,submitter)=>{
-  const [dt,di]=form.get('debit').split(':'),[ct,ci]=form.get('credit').split(':');if(dt===ct&&di===ci)throw Error('يجب اختيار حسابين مختلفين');const amount=num(form.get('amount'));if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
-  const cur=form.get('currency'),list=await journalAccounts(cur),debit=list.find(x=>x.type===dt&&String(x.id)===di),credit=list.find(x=>x.type===ct&&String(x.id)===ci);if(!debit||!credit)throw Error('الحساب المختار غير متاح لهذه العملة');
-  const data={...(old||{}),date:form.get('date'),currency:cur,debitType:dt,debitId:Number(di),debitName:debit.name,creditType:ct,creditId:Number(ci),creditName:credit.name,amount,note:form.get('note'),updatedAt:new Date().toISOString()};let id;if(old){await put('journals',data);id=old.id;}else id=await add('journals',{...data,createdAt:new Date().toISOString()});if(submitter?.value==='print')await printJournal(id);
+ const currency=old?.currency||currencies[0][0];
+ modal(old?'تعديل قيد يومية':'قيد يومية',`<form id="journalForm"><div class="form-grid">${field('التاريخ','date','date',old?.date||today(),true)}${sel('العملة','currency',currencies)}</div><div class="form-grid">${journalSideHtml('debit','الحساب المدين')}${journalSideHtml('credit','الحساب الدائن')}</div><div class="form-grid">${field('المبلغ','amount','number',old?.amount??'',true)}${field('البيان','note','text',old?.note||'',true)}</div><div class="form-actions"><button class="btn" type="submit" value="save">حفظ القيد</button><button class="btn gold" type="submit" value="print">حفظ وطباعة</button></div></form>`,async(form,el,submitter)=>{
+  const cur=form.get('currency'),amount=num(form.get('amount'));if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
+  const resolveSide=async side=>{const type=form.get(side+'Type'),raw=form.get(side+'Search').trim();if(type==='expense')return {type,id:0,name:'المصروفات'};const list=await journalAccounts(cur);const matches=list.filter(a=>a.type===type);const found=matches.find(a=>String(a.id)===raw||a.name.replace(/^(عميل|مورد|موظف):?\s*/,'').toLowerCase()===raw.toLowerCase());if(!found)throw Error(type==='customers'?'اختر عميلاً موجوداً من الاقتراحات':type==='suppliers'?'اختر مورداً موجوداً من الاقتراحات':type==='employees'?'اختر موظفاً موجوداً من الاقتراحات':'اختر صندوقاً أو بنكاً موجوداً');return found;};
+  const debit=await resolveSide('debit'),credit=await resolveSide('credit');if(debit.type===credit.type&&String(debit.id)===String(credit.id))throw Error('يجب اختيار حسابين مختلفين');
+  const data={...(old||{}),date:form.get('date'),currency:cur,debitType:debit.type,debitId:Number(debit.id),debitName:debit.name,creditType:credit.type,creditId:Number(credit.id),creditName:credit.name,amount,note:form.get('note'),updatedAt:new Date().toISOString()};let id;if(old){await put('journals',data);id=old.id;}else id=await add('journals',{...data,createdAt:new Date().toISOString()});if(submitter?.value==='print')await printJournal(id);
  });
- const form=$('#journalForm');form.elements.currency.value=currency;const refresh=async()=>{const list=await journalAccounts(form.elements.currency.value),o=opts(list.map(a=>[journalAccountKey(a.type,a.id),a.name]));form.elements.debit.innerHTML=o;form.elements.credit.innerHTML=o;};await refresh();if(old){form.elements.debit.value=journalAccountKey(old.debitType,old.debitId);form.elements.credit.value=journalAccountKey(old.creditType,old.creditId);}form.elements.currency.onchange=refresh;
+ const form=$('#journalForm');form.elements.currency.value=currency;
+ const configure=async(side,initialType,initialId)=>{
+  const typeEl=form.elements[side+'Type'],input=form.elements[side+'Search'],listEl=$('#'+side+'Choices');typeEl.value=initialType||'cash';
+  const refresh=async()=>{const type=typeEl.value;const accounts=await journalAccounts(form.elements.currency.value);const choices=accounts.filter(a=>a.type===type);if(type==='expense'){input.parentElement.style.display='none';input.value='';return;}input.parentElement.style.display='';input.value='';const fillOptions=q=>{const matches=choices.filter(a=>!q||a.name.toLowerCase().startsWith(q));listEl.innerHTML=matches.map(a=>`<option value="${esc(a.name)}"></option>`).join('');};fillOptions('');input.placeholder=type==='cash'?'اختر الصندوق أو البنك':type==='customers'?'اكتب بداية اسم العميل':type==='suppliers'?'اكتب بداية اسم المورد':'اكتب بداية اسم الموظف';input.dataset.accountId='';input.oninput=()=>{const q=input.value.trim().toLowerCase();fillOptions(q);const exact=choices.find(a=>a.name.toLowerCase()===q);input.dataset.accountId=exact?String(exact.id):'';};};
+  typeEl.onchange=refresh;await refresh();if(initialType==='expense'){input.value='';}else if(initialId!=null){const a=(await journalAccounts(form.elements.currency.value)).find(x=>x.type===initialType&&Number(x.id)===Number(initialId));if(a)input.value=a.name;}
+ };
+ await configure('debit',old?.debitType||'cash',old?.debitId);await configure('credit',old?.creditType||'cash',old?.creditId);
+ form.elements.currency.onchange=async()=>{await configure('debit',form.elements.debitType.value,null);await configure('credit',form.elements.creditType.value,null);};
 };
 window.removeJournal=async id=>{if(!confirm('هل تريد حذف القيد؟'))return;await del('journals',id);render();};
 window.printJournal=async id=>{const r=(await all('journals')).find(x=>Number(x.id)===Number(id));if(!r)return;printRegister(`قيد يومية رقم ${r.id}`,[{date:r.date,number:r.id,party:`مدين: ${r.debitName} / دائن: ${r.creditName}`,description:r.note,amount:r.amount,currency:r.currency}],['التاريخ','رقم القيد','الحسابان','البيان','المبلغ']);};
@@ -3621,12 +3630,39 @@ window.checkAppData=async()=>{
    تشغيل التطبيق
 ===================================== */
 
+async function repairDuplicateCashAccounts(){
+ const accounts=await all('cashAccounts'),groups=new Map();
+ const norm=v=>String(v||'').trim().replace(/\s+/g,' ').toLocaleLowerCase();
+ for(const a of accounts){const key=[norm(a.name),a.currency,norm(a.type)].join('|');if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);}
+ const duplicateGroups=[...groups.values()].filter(g=>g.length>1);if(!duplicateGroups.length)return;
+ const refs=[
+  ['sales',['payments'],'accountId'],['receipts',null,'accountId'],['payments',null,'accountId'],['expenses',null,'accountId'],
+  ['salesReturns',null,'accountId'],['purchaseReturns',null,'accountId'],['cashTransfers',null,'fromAccountId'],['cashTransfers',null,'toAccountId'],['journals',null,'debitId'],['journals',null,'creditId']
+ ];
+ for(const group of duplicateGroups){
+  group.sort((a,b)=>Number(a.id)-Number(b.id));const keep=group[0];let opening=num(keep.openingBalance);
+  for(const dup of group.slice(1)){
+   opening+=num(dup.openingBalance);
+   for(const [store,nested,field] of refs){
+    const rows=await all(store);for(const row of rows){let changed=false;
+     if(nested){const arr=row[nested]||[];for(const item of arr){if(Number(item[field])===Number(dup.id)){item[field]=keep.id;changed=true;}}}
+     else if(Number(row[field])===Number(dup.id)){row[field]=keep.id;changed=true;}
+     if(changed)await put(store,row);
+    }
+   }
+   await del('cashAccounts',dup.id);
+  }
+  if(num(keep.openingBalance)!==opening)await put('cashAccounts',{...keep,openingBalance:opening});
+ }
+}
+
 window.addEventListener('load',async()=>{
 
   try{
 
     // يجب فتح قاعدة البيانات قبل أي قراءة أو كتابة.
     db=await openDB();
+    await repairDuplicateCashAccounts();
 
     const authenticated=await initializeAuthentication();
     if(!authenticated)return;
