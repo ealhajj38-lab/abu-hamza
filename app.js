@@ -122,6 +122,14 @@ function openDB(){
   });
 }
 
+function newestFirst(records){
+  return [...(records||[])].sort((a,b)=>{
+    const ad=String(a.date||a.supplierInvoiceDate||a.createdAt||'');
+    const bd=String(b.date||b.supplierInvoiceDate||b.createdAt||'');
+    return bd.localeCompare(ad,undefined,{numeric:true}) || Number(b.id||0)-Number(a.id||0);
+  });
+}
+
 function all(store){
   return new Promise((resolve,reject)=>{
     const request=db.transaction(store).objectStore(store).getAll();
@@ -634,7 +642,7 @@ async function render(){
     };
 
   }else if(['sales','purchases'].includes(page)){
-    const invoices=await all(page);
+    const invoices=newestFirst(await all(page));
 
     root.innerHTML=
       head(
@@ -688,7 +696,7 @@ async function render(){
     $('#filterInvoiceDate').onchange=filterInvoices;
 
   }else if(['salesReturns','purchaseReturns'].includes(page)){
-    const returns=await all(page);
+    const returns=newestFirst(await all(page));
     const drawReturns=(rows)=>table(['رقم المردود','الفاتورة الأصلية','التاريخ','الطرف','الأصناف المرتجعة','الإجمالي','الإجراءات'],rows.map(r=>`<tr><td>${r.id}</td><td>#${r.originalInvoiceId}</td><td>${r.date}</td><td>${esc(r.partyName)}</td><td>${(r.lines||[]).map(x=>`${esc(x.name)} × ${x.qty}`).join('، ')}</td><td>${money(r.total,r.currency)}</td><td><button class="btn light" onclick="printDoc('${page}',${r.id})">طباعة</button> <button class="btn light" onclick="editReturn('${page}',${r.id})">تعديل</button> <button class="btn danger" onclick="removeReturn('${page}',${r.id})">حذف</button></td></tr>`).join(''));
     root.innerHTML=head(page==='salesReturns'?'مردود المبيعات':'مردود المشتريات')+`<div class="field"><label>الاستعلام عن المردودات برقم المردود أو الفاتورة أو الطرف أو الصنف</label><input id="returnSearch" placeholder="اكتب للبحث"></div><div id="returnTable">${drawReturns(returns)}</div>`;
     $('#returnSearch').oninput=e=>{const q=e.target.value.toLowerCase();$('#returnTable').innerHTML=drawReturns(returns.filter(r=>(`${r.id} ${r.originalInvoiceId} ${r.partyName} ${(r.lines||[]).map(x=>x.name+' '+x.code).join(' ')}`).toLowerCase().includes(q)));};
@@ -696,9 +704,9 @@ async function render(){
     const [sales,purchases,products,salesReturns,purchaseReturns]=await Promise.all([all('sales'),all('purchases'),all('products'),all('salesReturns'),all('purchaseReturns')]);
     const rows=[]; for(const inv of purchases)for(const l of inv.lines||[])rows.push({type:'شراء',date:inv.supplierInvoiceDate||inv.date,invoice:inv.supplierInvoiceNo||inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of sales)for(const l of inv.lines||[])rows.push({type:'بيع',date:inv.date,invoice:inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of purchases){} for(const r of purchaseReturns)for(const l of r.lines||[])rows.push({type:'مردود شراء',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:-num(l.qty),price:l.price}); for(const r of salesReturns)for(const l of r.lines||[])rows.push({type:'مردود بيع',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:num(l.qty),price:l.price});
     root.innerHTML=head('حركة الأصناف')+`<div class="form-grid"><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="moveSearch" placeholder="ابحث عن صنف"></div><div class="field"><label>نوع الحركة</label><select id="moveType"><option value="all">كل الحركات</option><option value="شراء">المشتريات</option><option value="بيع">المبيعات</option><option value="مردود شراء">مردود المشتريات</option><option value="مردود بيع">مردود المبيعات</option></select></div></div><div id="movementTable"></div>`;
-    const draw=()=>{const q=$('#moveSearch').value.toLowerCase(),t=$('#moveType').value;const filtered=rows.filter(r=>(t==='all'||r.type===t)&&(`${r.code} ${r.name}`).toLowerCase().includes(q));$('#movementTable').innerHTML=table(['الحركة','التاريخ','رقم الفاتورة','المورد/العميل','كود الصنف','الصنف','الكمية','سعر الوحدة'],filtered.map(r=>`<tr><td>${r.type}</td><td>${r.date}</td><td>${esc(r.invoice)}</td><td>${esc(r.party)}</td><td>${esc(r.code||'')}</td><td>${esc(r.name)}</td><td>${r.qty}</td><td>${money(r.price,'SAR')}</td></tr>`).join(''));};$('#moveSearch').oninput=draw;$('#moveType').onchange=draw;draw();
+    const draw=()=>{const q=$('#moveSearch').value.toLowerCase(),t=$('#moveType').value;const filtered=newestFirst(rows).filter(r=>(t==='all'||r.type===t)&&(`${r.code} ${r.name}`).toLowerCase().includes(q));$('#movementTable').innerHTML=table(['الحركة','التاريخ','رقم الفاتورة','المورد/العميل','كود الصنف','الصنف','الكمية','سعر الوحدة'],filtered.map(r=>`<tr><td>${r.type}</td><td>${r.date}</td><td>${esc(r.invoice)}</td><td>${esc(r.party)}</td><td>${esc(r.code||'')}</td><td>${esc(r.name)}</td><td>${r.qty}</td><td>${money(r.price,'SAR')}</td></tr>`).join(''));};$('#moveSearch').oninput=draw;$('#moveType').onchange=draw;draw();
   }else if(['receipts','payments','expenses'].includes(page)){
-    const records=await all(page);
+    const records=newestFirst(await all(page));
 
     const title={
       receipts:'سندات القبض',
