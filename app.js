@@ -709,15 +709,27 @@ async function render(){
   }else if(page==='orders'){
     const [products,orderRows]=await Promise.all([all('products'),all('orders')]);
     const draw=()=>{
-      const limit=Math.max(0,num($('#orderThreshold').value));
+      const thresholdText=$('#orderThreshold').value.trim();
+      const limit=Math.max(0,num(thresholdText));
       const q=$('#orderSearch').value.trim().toLowerCase();
-      const candidates=products.filter(p=>q?(`${p.code||''} ${p.name||''}`.toLowerCase().includes(q)):num(p.qty)<limit);
+      const candidates=products.filter(p=>{
+        const matchesSearch=!q||(`${p.code||''} ${p.name||''}`.toLowerCase().includes(q));
+        const matchesThreshold=thresholdText!==''&&num(p.qty)<limit;
+        return matchesSearch&&(q||matchesThreshold);
+      });
       $('#lowStockResults').innerHTML=table(['اختيار','رقم الصنف','اسم الصنف','المتوفر','كمية الطلب'],candidates.map(p=>`<tr><td><input type="checkbox" class="orderPick" data-id="${p.id}"></td><td>${esc(p.code||'')}</td><td>${esc(p.name)}</td><td>${num(p.qty)}</td><td><input class="orderQty" data-id="${p.id}" type="number" min="1" value="1" style="max-width:90px"></td></tr>`).join('')||'<tr><td colspan="5">لا توجد أصناف أقل من الحد المحدد</td></tr>');
       const rows=orderRows.slice().sort((a,b)=>Number(a.id)-Number(b.id));
       $('#orderList').innerHTML=table(['رقم الصنف','اسم الصنف','كمية الطلب','إجراء'],rows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td><td><button class="btn danger" onclick="removeOrderItem(${r.id})">حذف</button></td></tr>`).join('')||'<tr><td colspan="4">كشف الطلبات فارغ</td></tr>');
     };
-    root.innerHTML=head('طلبات الأصناف')+`<div class="panel"><h3>الأصناف الأقل من كمية محددة</h3><div class="form-grid"><div class="field"><label>أصناف أقل من</label><input id="orderThreshold" type="number" min="0" value="5"></div><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="orderSearch" placeholder="ابحث في المخزون"></div></div><div id="lowStockResults"></div><button class="btn" id="addPickedOrders">إضافة المحدد إلى كشف الطلبات</button></div><div class="panel"><h3>إضافة صنف يدوي غير مسجل بالمخزون</h3><div class="form-grid"><div class="field"><label>رقم الصنف (اختياري)</label><input id="manualOrderCode"></div><div class="field"><label>اسم الصنف</label><input id="manualOrderName"></div><div class="field"><label>كمية الطلب</label><input id="manualOrderQty" type="number" min="1" value="1"></div></div><button class="btn light" id="addManualOrder">إضافة للكشف فقط</button></div><div class="panel"><div class="section-head"><h3>كشف الطلبات</h3><button class="btn gold" id="printOrderList">طباعة كشف الطلبات</button></div><div id="orderList"></div></div>`;
+    root.innerHTML=head('طلبات الأصناف')+`<div class="panel"><h3>الأصناف الأقل من كمية محددة</h3><div class="form-grid"><div class="field"><label>أصناف أقل من</label><input id="orderThreshold" type="number" min="0" value="" placeholder="اكتب الحد عند الحاجة"></div><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="orderSearch" placeholder="ابحث في المخزون"></div></div><div id="lowStockResults"></div><button class="btn" id="addPickedOrders">إضافة المحدد إلى كشف الطلبات</button></div><div class="panel"><h3>إضافة صنف يدوي غير مسجل بالمخزون</h3><div class="form-grid"><div class="field"><label>رقم الصنف (اختياري)</label><input id="manualOrderCode"></div><div class="field"><label>اسم الصنف</label><input id="manualOrderName"></div><div class="field"><label>كمية الطلب</label><input id="manualOrderQty" type="number" min="1" value="1"></div></div><button class="btn light" id="addManualOrder">إضافة للكشف فقط</button></div><div class="panel"><div class="section-head"><h3>كشف الطلبات</h3><button class="btn gold" id="printOrderList">طباعة كشف الطلبات</button></div><div id="orderList"></div></div>`;
     const refresh=()=>draw();$('#orderThreshold').oninput=refresh;$('#orderSearch').oninput=refresh;
+    window.refreshOrderListAfterDelete=(removedId)=>{
+      removedId=Number(removedId);
+      const index=orderRows.findIndex(r=>Number(r.id)===removedId);
+      if(index!==-1)orderRows.splice(index,1);
+      const rows=orderRows.slice().sort((a,b)=>Number(a.id)-Number(b.id));
+      $('#orderList').innerHTML=table(['رقم الصنف','اسم الصنف','كمية الطلب','إجراء'],rows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td><td><button class="btn danger" onclick="removeOrderItem(${r.id})">حذف</button></td></tr>`).join('')||'<tr><td colspan="4">كشف الطلبات فارغ</td></tr>');
+    };
     $('#addPickedOrders').onclick=async()=>{const picks=[...document.querySelectorAll('.orderPick:checked')];if(!picks.length){toast('حدد صنفاً واحداً على الأقل');return;}for(const el of picks){const product=products.find(p=>Number(p.id)===Number(el.dataset.id));const qty=num(document.querySelector(`.orderQty[data-id="${el.dataset.id}"]`)?.value);if(!product||qty<=0)continue;const existing=orderRows.find(x=>x.productId===product.id);if(existing){existing.requestQty=qty;await put('orders',existing);}else{const row={productId:product.id,code:product.code||'',name:product.name,requestQty:qty,createdAt:new Date().toISOString()};row.id=await add('orders',row);orderRows.push(row);}}toast('تمت إضافة الأصناف إلى كشف الطلبات');draw();};
     $('#addManualOrder').onclick=async()=>{const name=$('#manualOrderName').value.trim(),code=$('#manualOrderCode').value.trim(),qty=num($('#manualOrderQty').value);if(!name||qty<=0){toast('أدخل اسم الصنف وكمية صحيحة');return;}const row={productId:null,code,name,requestQty:qty,manual:true,createdAt:new Date().toISOString()};row.id=await add('orders',row);orderRows.push(row);$('#manualOrderCode').value='';$('#manualOrderName').value='';$('#manualOrderQty').value='1';draw();toast('أضيف الصنف إلى الطلبات فقط ولم يُسجل في المخزون');};
     $('#printOrderList').onclick=()=>{const body=orderRows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td></tr>`).join('');openPrintWindow(`<!doctype html><html dir="rtl"><meta charset="utf-8"><title>كشف طلبات الأصناف</title>${printBaseStyles('@page{size:A4;margin:15mm}')}<h2>كشف طلبات الأصناف</h2><table><thead><tr><th>رقم الصنف</th><th>اسم الصنف</th><th>الكمية المطلوبة</th></tr></thead><tbody>${body||'<tr><td colspan="3">لا توجد طلبات</td></tr>'}</tbody></table><script>window.onload=()=>window.print()<\/script></html>`);};
@@ -1403,21 +1415,25 @@ window.invoiceForm=async(store,editId=null)=>{
       const currentLines=[
         ...$('#lines').querySelectorAll('.line-row')
       ].map(row=>{
-        const productId=Number(
-          row.querySelector('[name=productId]').value
-        );
-
-        const product=products.find(x=>x.id===productId);
+        const selectedValue=String(row.querySelector('[name=productId]').value||'');
+        const selectedIsHistorical=selectedValue.startsWith('__historical__');
+        const selectedId=selectedIsHistorical?null:Number(selectedValue);
+        const originalId=row.dataset.originalProductId||'';
+        const product=selectedId!==null
+          ?products.find(x=>Number(x.id)===selectedId)
+          :null;
+        const historicalCode=row.dataset.historicalCode||'';
+        const historicalName=row.dataset.historicalName||'';
 
         return {
-          productId,
-          code:product?.code||'',
-          name:product?.name||'',
+          productId:product?product.id:(originalId?Number(originalId):null),
+          code:product?.code||historicalCode,
+          name:product?.name||historicalName,
           qty:num(row.querySelector('[name=qty]').value),
           price:num(row.querySelector('[name=price]').value)
         };
 
-      }).filter(line=>line.productId);
+      }).filter(line=>(line.productId!==null&&Number.isFinite(Number(line.productId)))||line.name||line.code);
 
       if(!currentLines.length){
         throw Error('أضف صنفاً واحداً على الأقل');
@@ -1433,7 +1449,7 @@ window.invoiceForm=async(store,editId=null)=>{
 
       const productMap=new Map(
         latestProducts.map(product=>[
-          product.id,
+          Number(product.id),
           {...product}
         ])
       );
@@ -1465,7 +1481,8 @@ window.invoiceForm=async(store,editId=null)=>{
         const product=productMap.get(Number(productId));
 
         if(!product){
-          throw Error('أحد الأصناف غير موجود');
+          // صنف تاريخي حُذف من المخزون: نحافظ عليه في الفاتورة دون تعديل المخزون.
+          continue;
         }
 
         // Negative stock is allowed for sales; the user is warned once below.
@@ -1573,6 +1590,7 @@ window.invoiceForm=async(store,editId=null)=>{
       */
       for(const line of currentLines){
         const product=productMap.get(Number(line.productId));
+        if(!product) continue; // لا نعيد إنشاء صنف محذوف ولا نغيّر صنفاً آخر بالخطأ.
 
         product.qty+=isSale
           ?-line.qty
@@ -1590,7 +1608,7 @@ window.invoiceForm=async(store,editId=null)=>{
       }
 
       for(const [id,product] of productMap){
-        const original=latestProducts.find(x=>x.id===id);
+        const original=latestProducts.find(x=>Number(x.id)===Number(id));
 
         if(original&&product.qty!==original.qty){
           await put('products',product);
@@ -1673,69 +1691,82 @@ window.invoiceForm=async(store,editId=null)=>{
   form.elements.taxRate.value=taxRate;
   form.elements.taxMode.value=taxMode;
 
-  /* إضافة سطر صنف */
+  /* إضافة سطر صنف: استرجاع آمن للصنف التاريخي دون اختيار أول صنف بالخطأ */
   function addLineToUI(line={}){
 
-    const product=products.find(
-      x=>x.id===line.productId
-    )||products[0];
+    const hasHistoricalData=!!(line.productId||line.code||line.name);
+    let product=null;
+    if(line.productId!==undefined&&line.productId!==null&&line.productId!==''){
+      product=products.find(x=>String(x.id)===String(line.productId))||null;
+    }
+    if(!product&&line.code){
+      const code=String(line.code).trim().toLowerCase();
+      product=products.find(x=>String(x.code||'').trim().toLowerCase()===code)||null;
+    }
+    if(!product&&line.name){
+      const name=String(line.name).trim().toLowerCase();
+      product=products.find(x=>String(x.name||'').trim().toLowerCase()===name)||null;
+    }
+    // الصنف الافتراضي يُستخدم فقط لسطر جديد فارغ، وليس لسطر فاتورة محفوظة.
+    if(!product&&!hasHistoricalData) product=products[0]||null;
 
     const row=document.createElement('div');
-
     row.className='line-row';
+    row.dataset.originalProductId=(line.productId!==undefined&&line.productId!==null)?String(line.productId):'';
+    row.dataset.historicalCode=line.code||'';
+    row.dataset.historicalName=line.name||'';
 
+    const defaultPrice=line.price??(product?(isSale?product.price:product.cost):0);
     row.innerHTML=`
       <div class="field">
         <label>الصنف</label>
-
         <select name="productId">
-          ${opts(products.map(p=>[
-            p.id,
-            `${p.code||''} - ${p.name} (متوفر ${p.qty})`
-          ]))}
+          <option value="">اختر الصنف</option>
+          ${opts(products.map(p=>[p.id,`${p.code||''} - ${p.name} (متوفر ${p.qty})`]))}
         </select>
       </div>
-
       <div class="form-grid">
         ${field('الكمية','qty','number',line.qty??1)}
-        ${field(
-          'سعر الوحدة',
-          'price',
-          'number',
-          line.price??(isSale?product.price:product.cost)
-        )}
+        ${field('سعر الوحدة','price','number',defaultPrice)}
       </div>
       <div class="line-cost-hint" style="font-size:12px;background:#eef6ef;border:1px solid #cfe2d1;border-radius:8px;padding:6px 10px;margin:4px 0 8px;color:#245b35">
-        تكلفة الوحدة: <b class="line-cost-value">${money(product.cost,product.currency||'SAR')}</b>
+        تكلفة الوحدة: <b class="line-cost-value">${product?money(product.cost,product.currency||'SAR'):'—'}</b>
       </div>
-
-      <button type="button" class="btn danger remove-line">
-        حذف السطر
-      </button>
+      <button type="button" class="btn danger remove-line">حذف السطر</button>
     `;
 
     $('#lines').append(row);
-
-    row.querySelector('[name=productId]').value=
-      line.productId||product.id;
+    const productSelect=row.querySelector('[name=productId]');
+    if(product){
+      productSelect.value=String(product.id);
+      // إذا عُثر على الصنف بالاسم أو الكود، نحتفظ بمعرّفه الصحيح.
+      row.dataset.originalProductId=String(product.id);
+    }else if(hasHistoricalData){
+      const historicalOption=document.createElement('option');
+      historicalOption.value='__historical__';
+      historicalOption.textContent=`${line.code||''} - ${line.name||'صنف تاريخي غير موجود بالمخزون'}`;
+      productSelect.appendChild(historicalOption);
+      productSelect.value='__historical__';
+    }else if(productSelect.options.length>1){
+      productSelect.value=String(products[0].id);
+    }
 
     const updateLineCost=()=>{
-      const selected=products.find(x=>Number(x.id)===Number(row.querySelector('[name=productId]').value));
+      const selected=products.find(x=>String(x.id)===String(productSelect.value));
       row.querySelector('.line-cost-value').textContent=selected?money(selected.cost,selected.currency||'SAR'):'—';
+      if(selected){
+        row.dataset.originalProductId=String(selected.id);
+        row.dataset.historicalCode='';
+        row.dataset.historicalName='';
+      }
     };
-    row.querySelector('[name=productId]').addEventListener('change',updateLineCost);
+    productSelect.addEventListener('change',updateLineCost);
     updateLineCost();
-
-    row.querySelector('.remove-line').onclick=()=>{
-      row.remove();
-      calcTotal();
-    };
-
+    row.querySelector('.remove-line').onclick=()=>{row.remove();calcTotal();};
     row.querySelectorAll('input,select').forEach(input=>{
       input.addEventListener('input',calcTotal);
       input.addEventListener('change',calcTotal);
     });
-
     calcTotal();
   }
 
@@ -2616,7 +2647,7 @@ window.printDoc=async(store,id)=>{
 };
 
 
-window.removeOrderItem=async id=>{await del('orders',Number(id));toast('تم حذف الصنف من كشف الطلبات');await render();};
+window.removeOrderItem=async id=>{await del('orders',Number(id));toast('تم حذف الصنف من كشف الطلبات');if(typeof window.refreshOrderListAfterDelete==='function')window.refreshOrderListAfterDelete(Number(id));};
 
 /* =====================================
    حذف السجلات
