@@ -917,6 +917,8 @@ async function render(){
         <p class="hint">الرصيد الافتتاحي: ${moneyWithCurrency(account.openingBalance,account.currency)} · العملة: ${esc(curName(account.currency))}</p>
         <button class="btn light" onclick="cashStatement(${Number(account.id)})">عرض كشف الحساب</button>
         <button class="btn" onclick="printCashStatement(${Number(account.id)})">طباعة كشف</button>
+        <button class="btn light" onclick="editCashAccount(${Number(account.id)})">تعديل الاسم</button>
+        <button class="btn danger" onclick="deleteCashAccount(${Number(account.id)})">حذف الحساب</button>
       </div>`).join(''):`<div class="empty">لا توجد حسابات مالية حتى الآن</div>`);
   }
   normalizeVisibleDigits(root);
@@ -2810,6 +2812,34 @@ window.cashForm=()=>{
 
 
 
+/* تعديل وحذف الحسابات المالية مع حماية الحسابات المرتبطة بحركات */
+async function cashAccountUsage(id){
+ const [sales,receipts,payments,expenses,salesReturns,purchaseReturns,transfers,journals]=await Promise.all([
+  all('sales'),all('receipts'),all('payments'),all('expenses'),all('salesReturns'),all('purchaseReturns'),all('cashTransfers'),all('journals')
+ ]);
+ let count=0;
+ sales.forEach(r=>(r.payments||[]).forEach(x=>{if(Number(x.accountId)===Number(id))count++;}));
+ [receipts,payments,expenses,salesReturns,purchaseReturns].forEach(rows=>rows.forEach(r=>{if(Number(r.accountId)===Number(id))count++;}));
+ transfers.forEach(r=>{if(Number(r.fromAccountId)===Number(id)||Number(r.toAccountId)===Number(id))count++;});
+ journals.forEach(r=>{if((r.debitType==='cash'&&Number(r.debitId)===Number(id))||(r.creditType==='cash'&&Number(r.creditId)===Number(id)))count++;});
+ return count;
+}
+window.editCashAccount=async id=>{
+ const account=(await all('cashAccounts')).find(a=>Number(a.id)===Number(id));if(!account)return;
+ const html=`<form><div class="field"><label>اسم الحساب</label><input name="name" value="${esc(account.name)}" required></div><p class="hint">النوع والعملة لا يتغيران حتى لا تتأثر الحركات السابقة.</p><button class="btn">حفظ الاسم</button></form>`;
+ modal('تعديل اسم الحساب',html,async form=>{const name=String(form.get('name')||'').trim();if(!name)throw Error('اكتب اسم الحساب');const allAccounts=await all('cashAccounts');if(allAccounts.some(a=>a.id!==account.id&&a.currency===account.currency&&a.type===account.type&&String(a.name).trim().toLowerCase()===name.toLowerCase()))throw Error('يوجد حساب آخر بالاسم نفسه والنوع والعملة');await put('cashAccounts',{...account,name});
+  // تحديث أسماء الحسابات المحفوظة في التحويلات دون المساس بالمبالغ.
+  for(const tr of await all('cashTransfers')){let changed=false;if(Number(tr.fromAccountId)===Number(id)){tr.fromAccountName=name;changed=true;}if(Number(tr.toAccountId)===Number(id)){tr.toAccountName=name;changed=true;}if(changed)await put('cashTransfers',tr);}
+ });
+};
+window.deleteCashAccount=async id=>{
+ const account=(await all('cashAccounts')).find(a=>Number(a.id)===Number(id));if(!account)return;
+ const used=await cashAccountUsage(id);
+ if(used){alert(`لا يمكن حذف الحساب «${account.name}» لوجود ${used} عملية مرتبطة به. احتفظ به حتى لا تتأثر السجلات المحاسبية.`);return;}
+ if(!confirm(`هل تريد حذف الحساب «${account.name}»؟ لا يمكن التراجع عن الحذف.`))return;
+ await del('cashAccounts',account.id);await render();toast('تم حذف الحساب');
+};
+
 /* تحويل بين الصناديق والبنوك */
 window.cashTransferForm=async()=>{
   const accounts=await all('cashAccounts');
@@ -3656,6 +3686,36 @@ async function repairDuplicateCashAccounts(){
  }
 }
 
+async function mergeCashAliasAccounts(){
+ const accounts=await all('cashAccounts');
+ const aliasName=v=>['نقدا','نقداً','نقد'].includes(String(v||'').trim().replace(/\s+/g,' ').toLocaleLowerCase());
+ for(const alias of accounts.filter(a=>aliasName(a.name))){
+  const candidates=accounts.filter(a=>a.id!==alias.id&&a.currency===alias.currency&&a.type==='cash'&&!aliasName(a.name));
+  if(!candidates.length){await put('cashAccounts',{...alias,name:'الصندوق'});continue;}
+  candidates.sort((a,b)=>{
+   const score=x=>(/صندوق|كاش|cash/i.test(String(x.name||''))?0:1);
+   return score(a)-score(b)||Number(a.id)-Number(b.id);
+  });
+  const target=candidates[0];
+  // نقل كل المراجع قبل إزالة الاسم البديل حتى لا تضيع أي حركة.
+  const storesToScan=['sales','receipts','payments','expenses','salesReturns','purchaseReturns','cashTransfers','journals'];
+  for(const store of storesToScan){for(const row of await all(store)){
+   let changed=false;
+   if(store==='sales'){for(const pay of row.payments||[])if(Number(pay.accountId)===Number(alias.id)){pay.accountId=target.id;pay.accountName=target.name;changed=true;}}
+   else if(store==='cashTransfers'){
+    if(Number(row.fromAccountId)===Number(alias.id)){row.fromAccountId=target.id;row.fromAccountName=target.name;changed=true;}
+    if(Number(row.toAccountId)===Number(alias.id)){row.toAccountId=target.id;row.toAccountName=target.name;changed=true;}
+   }else if(store==='journals'){
+    if(row.debitType==='cash'&&Number(row.debitId)===Number(alias.id)){row.debitId=target.id;row.debitName=target.name;changed=true;}
+    if(row.creditType==='cash'&&Number(row.creditId)===Number(alias.id)){row.creditId=target.id;row.creditName=target.name;changed=true;}
+   }else if(Number(row.accountId)===Number(alias.id)){row.accountId=target.id;row.accountName=target.name;changed=true;}
+   if(changed)await put(store,row);
+  }}
+  await put('cashAccounts',{...target,openingBalance:num(target.openingBalance)+num(alias.openingBalance)});
+  await del('cashAccounts',alias.id);
+ }
+}
+
 window.addEventListener('load',async()=>{
 
   try{
@@ -3663,6 +3723,7 @@ window.addEventListener('load',async()=>{
     // يجب فتح قاعدة البيانات قبل أي قراءة أو كتابة.
     db=await openDB();
     await repairDuplicateCashAccounts();
+    await mergeCashAliasAccounts();
 
     const authenticated=await initializeAuthentication();
     if(!authenticated)return;
