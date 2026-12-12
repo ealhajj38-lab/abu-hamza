@@ -1,5 +1,5 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=9; // v51: تنظيم واجهة القيود وإصلاح تكرار الحسابات المالية
+const DB='abu_hamza_db', VER=9; // v53: تنظيم واجهة القيود وإصلاح تكرار الحسابات المالية
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
@@ -2840,6 +2840,7 @@ window.deleteCashAccount=async id=>{
  await del('cashAccounts',account.id);await render();toast('تم حذف الحساب');
 };
 
+
 /* تحويل بين الصناديق والبنوك */
 window.cashTransferForm=async()=>{
   const accounts=await all('cashAccounts');
@@ -3686,44 +3687,12 @@ async function repairDuplicateCashAccounts(){
  }
 }
 
-async function mergeCashAliasAccounts(){
- const accounts=await all('cashAccounts');
- const aliasName=v=>['نقدا','نقداً','نقد'].includes(String(v||'').trim().replace(/\s+/g,' ').toLocaleLowerCase());
- for(const alias of accounts.filter(a=>aliasName(a.name))){
-  const candidates=accounts.filter(a=>a.id!==alias.id&&a.currency===alias.currency&&a.type==='cash'&&!aliasName(a.name));
-  if(!candidates.length){await put('cashAccounts',{...alias,name:'الصندوق'});continue;}
-  candidates.sort((a,b)=>{
-   const score=x=>(/صندوق|كاش|cash/i.test(String(x.name||''))?0:1);
-   return score(a)-score(b)||Number(a.id)-Number(b.id);
-  });
-  const target=candidates[0];
-  // نقل كل المراجع قبل إزالة الاسم البديل حتى لا تضيع أي حركة.
-  const storesToScan=['sales','receipts','payments','expenses','salesReturns','purchaseReturns','cashTransfers','journals'];
-  for(const store of storesToScan){for(const row of await all(store)){
-   let changed=false;
-   if(store==='sales'){for(const pay of row.payments||[])if(Number(pay.accountId)===Number(alias.id)){pay.accountId=target.id;pay.accountName=target.name;changed=true;}}
-   else if(store==='cashTransfers'){
-    if(Number(row.fromAccountId)===Number(alias.id)){row.fromAccountId=target.id;row.fromAccountName=target.name;changed=true;}
-    if(Number(row.toAccountId)===Number(alias.id)){row.toAccountId=target.id;row.toAccountName=target.name;changed=true;}
-   }else if(store==='journals'){
-    if(row.debitType==='cash'&&Number(row.debitId)===Number(alias.id)){row.debitId=target.id;row.debitName=target.name;changed=true;}
-    if(row.creditType==='cash'&&Number(row.creditId)===Number(alias.id)){row.creditId=target.id;row.creditName=target.name;changed=true;}
-   }else if(Number(row.accountId)===Number(alias.id)){row.accountId=target.id;row.accountName=target.name;changed=true;}
-   if(changed)await put(store,row);
-  }}
-  await put('cashAccounts',{...target,openingBalance:num(target.openingBalance)+num(alias.openingBalance)});
-  await del('cashAccounts',alias.id);
- }
-}
-
 window.addEventListener('load',async()=>{
 
   try{
 
     // يجب فتح قاعدة البيانات قبل أي قراءة أو كتابة.
     db=await openDB();
-    await repairDuplicateCashAccounts();
-    await mergeCashAliasAccounts();
 
     const authenticated=await initializeAuthentication();
     if(!authenticated)return;
