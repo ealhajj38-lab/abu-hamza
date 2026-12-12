@@ -1,9 +1,9 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=8; // v43: منع حذف الفاتورة المرتبطة بمردود وفصل قيد التسوية
+const DB='abu_hamza_db', VER=10; // v54: الخصومات وصفحة الطلبات
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
-  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns','cashCustomers'
+  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns','cashCustomers','journals','orders'
 ];
 
 const currencies=[
@@ -96,31 +96,66 @@ document.addEventListener('input',event=>{
   }
 },true);
 
-/* فتح قاعدة البيانات مع المحافظة على البيانات القديمة */
-function openDB(){
-  return new Promise((resolve,reject)=>{
-    const request=indexedDB.open(DB,VER);
-
-    request.onupgradeneeded=()=>{
-      const database=request.result;
-
-      stores.forEach(name=>{
-        if(!database.objectStoreNames.contains(name)){
-          database.createObjectStore(name,{keyPath:'id',autoIncrement:true});
-        }
-      });
-      if(!database.objectStoreNames.contains('syncMap')) database.createObjectStore('syncMap',{keyPath:'key'});
-      if(!database.objectStoreNames.contains('syncQueue')) database.createObjectStore('syncQueue',{keyPath:'uid'});
-    };
-
-    request.onsuccess=()=>{
-      const database=request.result;
-      database.onversionchange=()=>database.close();
-      resolve(database);
-    };
-    request.onerror=()=>reject(request.error);
-  });
+/* v59: قاعدة البيانات المركزية على Supabase فقط؛ لا تُحفظ سجلات العمل في الجهاز. */
+function requireCloud(){
+  if(!navigator.onLine) throw new Error('لا يوجد اتصال بالإنترنت؛ لم يتم حفظ أي تغيير.');
+  if(!supabaseClient || !authReady) throw new Error('يجب تسجيل الدخول قبل استخدام النظام.');
 }
+async function cloudRows(store){
+  requireCloud();
+  const {data:{session},error:sessionError}=await supabaseClient.auth.getSession();
+  if(sessionError || !session?.user?.id) throw new Error('انتهت جلسة الدخول. سجل الدخول مجدداً.');
+  const {data,error}=await supabaseClient.from('app_records').select('record_id,data,updated_at').eq('user_id',session.user.id).eq('store_name',store).order('updated_at',{ascending:true});
+  if(error) throw error;
+  return (data||[]).filter(row=>row.data && !row.data.__deleted).map(row=>({...row.data,__cloudRecordId:row.record_id}));
+}
+function cloudId(){return Date.now()*10+Math.floor(Math.random()*10);}
+async function all(store){
+  if(!stores.includes(store)) throw new Error('جدول غير معروف');
+  return (await cloudRows(store)).map(({__cloudRecordId,...record})=>record);
+}
+async function writeCloud(store,record,existingId=null){
+  requireCloud();
+  const {data:{session}}=await supabaseClient.auth.getSession();
+  if(!session?.user?.id) throw new Error('انتهت جلسة الدخول. سجل الدخول مجدداً.');
+  const row={user_id:session.user.id,store_name:store,record_id:String(existingId??record.id),data:record,updated_at:new Date().toISOString()};
+  const {error}=await supabaseClient.from('app_records').upsert(row,{onConflict:'user_id,store_name,record_id'});
+  if(error) throw error;
+  syncStatus('● محفوظ على الموقع','online');
+  return record.id;
+}
+async function add(store,data){
+  if(!stores.includes(store)) throw new Error('جدول غير معروف');
+  const record={...data,id:data.id??cloudId()};
+  await writeCloud(store,record);
+  return record.id;
+}
+async function put(store,data){
+  if(!stores.includes(store)) throw new Error('جدول غير معروف');
+  if(data?.id==null) throw new Error('تعذر تحديد السجل المراد تعديله');
+  const rows=await cloudRows(store);
+  const existing=rows.find(row=>String(row.data?.id)===String(data.id));
+  await writeCloud(store,data,existing?.__cloudRecordId??data.id);
+  return data.id;
+}
+async function del(store,id){
+  if(!stores.includes(store)) throw new Error('جدول غير معروف');
+  const rows=await cloudRows(store);
+  const existing=rows.find(row=>String(row.data?.id)===String(id));
+  if(!existing)return;
+  requireCloud();
+  const {data:{session}}=await supabaseClient.auth.getSession();
+  const tombstone={user_id:session.user.id,store_name:store,record_id:existing.__cloudRecordId,data:{__deleted:true,id:Number(id)},updated_at:new Date().toISOString()};
+  const {error}=await supabaseClient.from('app_records').upsert(tombstone,{onConflict:'user_id,store_name,record_id'});
+  if(error)throw error;
+  syncStatus('● محفوظ على الموقع','online');
+}
+function syncStatus(message,kind=''){
+  const el=document.getElementById('connection');if(!el)return;
+  el.textContent=message;el.classList.toggle('online',kind==='online');el.classList.toggle('offline',kind==='offline');
+}
+function scheduleCloudSync(){syncStatus(navigator.onLine?'● متصل بالموقع':'● غير متصل',''+(navigator.onLine?'online':'offline'));}
+async function runCloudSync(){requireCloud();return true;}
 
 function newestFirst(records){
   return [...(records||[])].sort((a,b)=>{
@@ -128,102 +163,6 @@ function newestFirst(records){
     const bd=String(b.date||b.supplierInvoiceDate||b.createdAt||'');
     return bd.localeCompare(ad,undefined,{numeric:true}) || Number(b.id||0)-Number(a.id||0);
   });
-}
-
-function all(store){
-  return new Promise((resolve,reject)=>{
-    const request=db.transaction(store).objectStore(store).getAll();
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
-  });
-}
-
-function rawStorePut(store,data){
-  return new Promise((resolve,reject)=>{const req=db.transaction(store,'readwrite').objectStore(store).put(data);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
-}
-function rawStoreAdd(store,data){
-  return new Promise((resolve,reject)=>{const req=db.transaction(store,'readwrite').objectStore(store).add(data);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
-}
-function rawStoreDelete(store,id){
-  return new Promise((resolve,reject)=>{const req=db.transaction(store,'readwrite').objectStore(store).delete(Number(id));req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});
-}
-function getSyncMap(store,id){return new Promise((resolve,reject)=>{const req=db.transaction('syncMap').objectStore('syncMap').get(`${store}:${id}`);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
-function saveSyncMap(store,id,uid,lastSyncedAt=null){return new Promise((resolve,reject)=>{const req=db.transaction('syncMap','readwrite').objectStore('syncMap').put({key:`${store}:${id}`,storeName:store,localId:Number(id),uid,lastSyncedAt});req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});}
-function queueSyncChange(store,id,data,deleted=false,uid=null){
-  if(!stores.includes(store))return Promise.resolve();
-  return (async()=>{
-    const map=await getSyncMap(store,id); uid=uid||map?.uid||crypto.randomUUID();
-    if(!map)await saveSyncMap(store,id,uid);
-    const entry={uid,storeName:store,localId:Number(id),data:deleted?null:structuredClone(data),deleted,updatedAt:new Date().toISOString()};
-    await new Promise((resolve,reject)=>{const req=db.transaction('syncQueue','readwrite').objectStore('syncQueue').put(entry);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});
-  })();
-}
-function add(store,data){
-  return rawStoreAdd(store,data).then(async id=>{await queueSyncChange(store,id,{...data,id});scheduleCloudSync();return id;});
-}
-function put(store,data){
-  return rawStorePut(store,data).then(async id=>{await queueSyncChange(store,id,data);scheduleCloudSync();return id;});
-}
-function del(store,id){
-  return (async()=>{let uid=null;try{uid=(await getSyncMap(store,id))?.uid||null;}catch(_e){};await rawStoreDelete(store,id);if(uid||stores.includes(store))await queueSyncChange(store,id,null,true,uid);scheduleCloudSync();})();
-}
-function syncStatus(message,kind=''){
-  const el=document.getElementById('connection');if(!el)return;
-  el.textContent=message;el.classList.toggle('online',kind==='online');el.classList.toggle('offline',kind==='offline');
-}
-function scheduleCloudSync(){if(syncTimer)clearTimeout(syncTimer);syncTimer=setTimeout(()=>runCloudSync().catch(e=>{console.warn('Cloud sync:',e);syncStatus('● تعذرت المزامنة','offline');}),1200);}
-async function syncQueueRows(){return new Promise((resolve,reject)=>{const req=db.transaction('syncQueue').objectStore('syncQueue').getAll();req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error);});}
-async function removeQueued(uid){return new Promise((resolve,reject)=>{const req=db.transaction('syncQueue','readwrite').objectStore('syncQueue').delete(uid);req.onsuccess=()=>resolve();req.onerror=()=>reject(req.error);});}
-async function runCloudSync(){
-  if(syncRunning||!navigator.onLine||!supabaseClient||!authReady||!db)return;
-  syncRunning=true;syncStatus('● جارٍ مزامنة البيانات...');
-  try{
-    const {data:{session}}=await supabaseClient.auth.getSession();if(!session?.user?.id)return;
-    const userId=session.user.id;
-    // Ensure every pre-existing local record receives a stable cloud identity exactly once.
-    for(const store of stores){
-      const records=await all(store);
-      for(const record of records){if(record?.id==null)continue;const map=await getSyncMap(store,record.id);if(!map)await queueSyncChange(store,record.id,record);}
-    }
-    // Push pending local changes; retain queue entries unless Supabase confirms success.
-    const pending=await syncQueueRows();
-    for(const item of pending){
-      const row={user_id:userId,store_name:item.storeName,record_id:item.uid,data:item.deleted?{__deleted:true}:item.data,updated_at:item.updatedAt};
-      const {error}=await supabaseClient.from('app_records').upsert(row,{onConflict:'user_id,store_name,record_id'});
-      if(error)throw error;
-      const known=await getSyncMap(item.storeName,item.localId);
-      if(known)await saveSyncMap(item.storeName,item.localId,item.uid,item.updatedAt);
-      await removeQueued(item.uid);
-    }
-    // Pull cloud rows and merge by stable uid. Never overwrite a record with a local pending change.
-    let from=0;const pageSize=500;let remote=[];
-    while(true){const {data,error}=await supabaseClient.from('app_records').select('store_name,record_id,data,updated_at').eq('user_id',userId).order('updated_at',{ascending:true}).range(from,from+pageSize-1);if(error)throw error;remote=remote.concat(data||[]);if(!data||data.length<pageSize)break;from+=pageSize;}
-    const pendingNow=new Set((await syncQueueRows()).map(x=>x.uid));
-    for(const row of remote){
-      if(!stores.includes(row.store_name)||!row.record_id||pendingNow.has(row.record_id))continue;
-      const map=await findMapByUid(row.store_name,row.record_id);
-      // Deletions are authoritative tombstones: apply them before timestamp
-      // comparison so clock skew or a previously newer local sync marker
-      // cannot leave a deleted record visible on another device.
-      if(row.data?.__deleted){
-        if(map){
-          await rawStoreDelete(row.store_name,map.localId);
-          await saveSyncMap(row.store_name,map.localId,row.record_id,row.updated_at||map.lastSyncedAt||null);
-        }
-        continue;
-      }
-      if(map && map.lastSyncedAt && row.updated_at && new Date(row.updated_at)<=new Date(map.lastSyncedAt))continue;
-      if(!row.data||typeof row.data!=='object')continue;
-      if(map){await rawStorePut(row.store_name,{...row.data,id:map.localId});await saveSyncMap(row.store_name,map.localId,row.record_id,row.updated_at||null);}
-      else{const {id:remoteLocalId,...remoteData}=row.data;const newId=await rawStoreAdd(row.store_name,remoteData);await saveSyncMap(row.store_name,newId,row.record_id,row.updated_at||null);}
-    }
-    syncStatus('● تمت المزامنة','online');
-  }catch(error){console.error('Cloud sync failed:',error);syncStatus('● المزامنة معلّقة','offline');throw error;}
-  finally{syncRunning=false;}
-}
-async function findMapByUid(store,uid){
-  const rows=await new Promise((resolve,reject)=>{const req=db.transaction('syncMap').objectStore('syncMap').getAll();req.onsuccess=()=>resolve(req.result||[]);req.onerror=()=>reject(req.error);});
-  return rows.find(x=>x.storeName===store&&x.uid===uid)||null;
 }
 
 function toast(message){
@@ -442,14 +381,14 @@ async function cashAccountOptions(currency=null){
 */
 async function computeCashBalances(){
   const [
-    accounts,sales,receipts,payments,expenses,transfers,salesReturns,purchaseReturns
+    accounts,sales,receipts,payments,expenses,transfers,salesReturns,purchaseReturns,journals
   ]=await Promise.all([
     all('cashAccounts'),
     all('sales'),
     all('receipts'),
     all('payments'),
     all('expenses'),
-    all('cashTransfers'),all('salesReturns'),all('purchaseReturns')
+    all('cashTransfers'),all('salesReturns'),all('purchaseReturns'),all('journals')
   ]);
 
   return accounts.map(account=>{
@@ -459,7 +398,7 @@ async function computeCashBalances(){
       if(invoice.currency!==account.currency)return;
 
       (invoice.payments||[]).forEach(payment=>{
-        if(Number(payment.accountId)===account.id){
+        if(Number(payment.accountId)===Number(account.id)){
           balance+=num(payment.amount);
         }
       });
@@ -468,7 +407,7 @@ async function computeCashBalances(){
     receipts.forEach(record=>{
       if(
         record.currency===account.currency &&
-        Number(record.accountId)===account.id
+        Number(record.accountId)===Number(account.id)
       ){
         balance+=num(record.amount);
       }
@@ -477,7 +416,7 @@ async function computeCashBalances(){
     payments.forEach(record=>{
       if(
         record.currency===account.currency &&
-        Number(record.accountId)===account.id
+        Number(record.accountId)===Number(account.id)
       ){
         balance-=num(record.amount);
       }
@@ -501,6 +440,7 @@ async function computeCashBalances(){
       if(Number(record.fromAccountId)===Number(account.id))balance-=num(record.amount);
       if(Number(record.toAccountId)===Number(account.id))balance+=num(record.amount);
     });
+    journals.forEach(record=>{if(record.currency!==account.currency)return;if(record.debitType==='cash'&&Number(record.debitId)===Number(account.id))balance+=num(record.amount);if(record.creditType==='cash'&&Number(record.creditId)===Number(account.id))balance-=num(record.amount);});
 
     return {...account,balance};
   });
@@ -705,7 +645,56 @@ async function render(){
     const rows=[]; for(const inv of purchases)for(const l of inv.lines||[])rows.push({type:'شراء',date:inv.supplierInvoiceDate||inv.date,invoice:inv.supplierInvoiceNo||inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of sales)for(const l of inv.lines||[])rows.push({type:'بيع',date:inv.date,invoice:inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of purchases){} for(const r of purchaseReturns)for(const l of r.lines||[])rows.push({type:'مردود شراء',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:-num(l.qty),price:l.price}); for(const r of salesReturns)for(const l of r.lines||[])rows.push({type:'مردود بيع',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:num(l.qty),price:l.price});
     root.innerHTML=head('حركة الأصناف')+`<div class="form-grid"><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="moveSearch" placeholder="ابحث عن صنف"></div><div class="field"><label>نوع الحركة</label><select id="moveType"><option value="all">كل الحركات</option><option value="شراء">المشتريات</option><option value="بيع">المبيعات</option><option value="مردود شراء">مردود المشتريات</option><option value="مردود بيع">مردود المبيعات</option></select></div></div><div id="movementTable"></div>`;
     const draw=()=>{const q=$('#moveSearch').value.toLowerCase(),t=$('#moveType').value;const filtered=newestFirst(rows).filter(r=>(t==='all'||r.type===t)&&(`${r.code} ${r.name}`).toLowerCase().includes(q));$('#movementTable').innerHTML=table(['الحركة','التاريخ','رقم الفاتورة','المورد/العميل','كود الصنف','الصنف','الكمية','سعر الوحدة'],filtered.map(r=>`<tr><td>${r.type}</td><td>${r.date}</td><td>${esc(r.invoice)}</td><td>${esc(r.party)}</td><td>${esc(r.code||'')}</td><td>${esc(r.name)}</td><td>${r.qty}</td><td>${money(r.price,'SAR')}</td></tr>`).join(''));};$('#moveSearch').oninput=draw;$('#moveType').onchange=draw;draw();
-  }else if(['receipts','payments','expenses'].includes(page)){
+  }else if(page==='orders'){
+    const [products,orderRows]=await Promise.all([all('products'),all('orders')]);
+    const draw=()=>{
+      const thresholdText=$('#orderThreshold').value.trim();
+      const limit=Math.max(0,num(thresholdText));
+      const q=$('#orderSearch').value.trim().toLowerCase();
+      const candidates=products.filter(p=>{
+        const matchesSearch=!q||(`${p.code||''} ${p.name||''}`.toLowerCase().includes(q));
+        const matchesThreshold=thresholdText!==''&&num(p.qty)<limit;
+        return matchesSearch&&(q||matchesThreshold);
+      });
+      $('#lowStockResults').innerHTML=table(['اختيار','رقم الصنف','اسم الصنف','المتوفر','كمية الطلب'],candidates.map(p=>`<tr><td><input type="checkbox" class="orderPick" data-id="${p.id}"></td><td>${esc(p.code||'')}</td><td>${esc(p.name)}</td><td>${num(p.qty)}</td><td><input class="orderQty" data-id="${p.id}" type="number" min="1" value="1" style="max-width:90px"></td></tr>`).join('')||'<tr><td colspan="5">لا توجد أصناف أقل من الحد المحدد</td></tr>');
+      const rows=orderRows.slice().sort((a,b)=>Number(a.id)-Number(b.id));
+      $('#orderList').innerHTML=table(['رقم الصنف','اسم الصنف','كمية الطلب','إجراء'],rows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td><td><button class="btn danger" onclick="removeOrderItem(${r.id})">حذف</button></td></tr>`).join('')||'<tr><td colspan="4">كشف الطلبات فارغ</td></tr>');
+    };
+    root.innerHTML=head('طلبات الأصناف')+`<div class="panel"><h3>الأصناف الأقل من كمية محددة</h3><div class="form-grid"><div class="field"><label>أصناف أقل من</label><input id="orderThreshold" type="number" min="0" value="" placeholder="اكتب الحد عند الحاجة"></div><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="orderSearch" placeholder="ابحث في المخزون"></div></div><div id="lowStockResults"></div><button class="btn" id="addPickedOrders">إضافة المحدد إلى كشف الطلبات</button></div><div class="panel"><h3>إضافة صنف يدوي غير مسجل بالمخزون</h3><div class="form-grid"><div class="field"><label>رقم الصنف (اختياري)</label><input id="manualOrderCode"></div><div class="field"><label>اسم الصنف</label><input id="manualOrderName"></div><div class="field"><label>كمية الطلب</label><input id="manualOrderQty" type="number" min="1" value="1"></div></div><button class="btn light" id="addManualOrder">إضافة للكشف فقط</button></div><div class="panel"><div class="section-head"><h3>كشف الطلبات</h3><button class="btn gold" id="printOrderList">طباعة كشف الطلبات</button></div><div id="orderList"></div></div>`;
+    const refresh=()=>draw();$('#orderThreshold').oninput=refresh;$('#orderSearch').oninput=refresh;
+    window.refreshOrderListAfterDelete=(removedId)=>{
+      removedId=Number(removedId);
+      const index=orderRows.findIndex(r=>Number(r.id)===removedId);
+      if(index!==-1)orderRows.splice(index,1);
+      const rows=orderRows.slice().sort((a,b)=>Number(a.id)-Number(b.id));
+      $('#orderList').innerHTML=table(['رقم الصنف','اسم الصنف','كمية الطلب','إجراء'],rows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td><td><button class="btn danger" onclick="removeOrderItem(${r.id})">حذف</button></td></tr>`).join('')||'<tr><td colspan="4">كشف الطلبات فارغ</td></tr>');
+    };
+    $('#addPickedOrders').onclick=async()=>{const picks=[...document.querySelectorAll('.orderPick:checked')];if(!picks.length){toast('حدد صنفاً واحداً على الأقل');return;}for(const el of picks){const product=products.find(p=>Number(p.id)===Number(el.dataset.id));const qty=num(document.querySelector(`.orderQty[data-id="${el.dataset.id}"]`)?.value);if(!product||qty<=0)continue;const existing=orderRows.find(x=>x.productId===product.id);if(existing){existing.requestQty=qty;await put('orders',existing);}else{const row={productId:product.id,code:product.code||'',name:product.name,requestQty:qty,createdAt:new Date().toISOString()};row.id=await add('orders',row);orderRows.push(row);}}toast('تمت إضافة الأصناف إلى كشف الطلبات');draw();};
+    $('#addManualOrder').onclick=async()=>{const name=$('#manualOrderName').value.trim(),code=$('#manualOrderCode').value.trim(),qty=num($('#manualOrderQty').value);if(!name||qty<=0){toast('أدخل اسم الصنف وكمية صحيحة');return;}const row={productId:null,code,name,requestQty:qty,manual:true,createdAt:new Date().toISOString()};row.id=await add('orders',row);orderRows.push(row);$('#manualOrderCode').value='';$('#manualOrderName').value='';$('#manualOrderQty').value='1';draw();toast('أضيف الصنف إلى الطلبات فقط ولم يُسجل في المخزون');};
+    $('#printOrderList').onclick=()=>{const body=orderRows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td></tr>`).join('');openPrintWindow(`<!doctype html><html dir="rtl"><meta charset="utf-8"><title>كشف طلبات الأصناف</title>${printBaseStyles('@page{size:A4;margin:15mm}')}<h2>كشف طلبات الأصناف</h2><table><thead><tr><th>رقم الصنف</th><th>اسم الصنف</th><th>الكمية المطلوبة</th></tr></thead><tbody>${body||'<tr><td colspan="3">لا توجد طلبات</td></tr>'}</tbody></table><script>window.onload=()=>window.print()<\/script></html>`);};
+    draw();
+  }else if(page==='expenses'){
+    const records=newestFirst(await all('expenses'));
+    root.innerHTML=head('المصروفات','＋ إضافة مصروف',`voucherForm('expenses')`)+`
+      <div class="form-grid">
+        <div class="field"><label>من تاريخ</label><input id="expenseFrom" type="date"></div>
+        <div class="field"><label>إلى تاريخ</label><input id="expenseTo" type="date"></div>
+        <div class="field"><label>البحث في البيان</label><input id="expenseDescription" placeholder="اكتب البيان"></div>
+      </div>
+      <div class="form-actions"><button class="btn light" id="printExpenses">طباعة كشف المصروفات</button></div>
+      <div id="expenseTable"></div>`;
+    const filtered=()=>records.filter(r=>{const d=String(r.date||'').slice(0,10),q=$('#expenseDescription').value.trim().toLowerCase();return (!$('#expenseFrom').value||d>=$('#expenseFrom').value)&&(!$('#expenseTo').value||d<=$('#expenseTo').value)&&(!q||String(r.title||r.note||'').toLowerCase().includes(q));});
+    const draw=()=>$('#expenseTable').innerHTML=table(['رقم','التاريخ','البيان','الحساب المالي','العملة','المبلغ','إجراء'],filtered().map(r=>`<tr><td>${r.id}</td><td>${r.date}</td><td>${esc(r.title||r.note||'')}</td><td>${esc(r.accountName||'—')}</td><td>${r.currency}</td><td>${money(r.amount,r.currency)}</td><td><button class="btn light" onclick="printDoc('expenses',${r.id})">طباعة</button> <button class="btn light" onclick="voucherForm('expenses',${r.id})">تعديل</button> <button class="btn danger" onclick="removeRow('expenses',${r.id})">حذف</button></td></tr>`).join(''));
+    ['#expenseFrom','#expenseTo'].forEach(x=>$(x).onchange=draw);$('#expenseDescription').oninput=draw;draw();
+    $('#printExpenses').onclick=()=>printRegister('كشف المصروفات',filtered().map(r=>({date:r.date,number:r.id,party:r.accountName,description:r.title||r.note||'',amount:r.amount,currency:r.currency})),['التاريخ','الرقم','الحساب المالي','البيان','المبلغ']);
+  }else if(page==='journals'){
+    const records=newestFirst(await all('journals'));
+    root.innerHTML=head('القيود اليومية','＋ إنشاء قيد',`journalForm()`)+`<div class="form-grid"><div class="field"><label>من تاريخ</label><input id="journalFrom" type="date"></div><div class="field"><label>إلى تاريخ</label><input id="journalTo" type="date"></div><div class="field"><label>الطرف</label><input id="journalParty" placeholder="اسم الحساب"></div><div class="field"><label>البيان</label><input id="journalDescription" placeholder="بيان القيد"></div></div><div class="form-actions"><button class="btn light" id="printJournals">طباعة كشف القيود</button></div><div id="journalTable"></div>`;
+    const filtered=()=>records.filter(r=>{const d=String(r.date||'').slice(0,10),party=$('#journalParty').value.trim().toLowerCase(),desc=$('#journalDescription').value.trim().toLowerCase();return (!$('#journalFrom').value||d>=$('#journalFrom').value)&&(!$('#journalTo').value||d<=$('#journalTo').value)&&(!party||`${r.debitName} ${r.creditName}`.toLowerCase().includes(party))&&(!desc||String(r.note||'').toLowerCase().includes(desc));});
+    const draw=()=>$('#journalTable').innerHTML=table(['رقم القيد','التاريخ','من (مدين)','إلى (دائن)','البيان','المبلغ','إجراءات'],filtered().map(r=>`<tr><td>${r.id}</td><td>${r.date}</td><td>${esc(r.debitName)}</td><td>${esc(r.creditName)}</td><td>${esc(r.note||'')}</td><td>${money(r.amount,r.currency)}</td><td><button class="btn light" onclick="printJournal(${r.id})">طباعة</button> <button class="btn light" onclick="journalForm(${r.id})">تعديل</button> <button class="btn danger" onclick="removeJournal(${r.id})">حذف</button></td></tr>`).join(''));
+    ['#journalFrom','#journalTo'].forEach(x=>$(x).onchange=draw);['#journalParty','#journalDescription'].forEach(x=>$(x).oninput=draw);draw();
+    $('#printJournals').onclick=()=>printRegister('كشف القيود اليومية',filtered().map(r=>({date:r.date,number:r.id,party:`${r.debitName} ← ${r.creditName}`,description:r.note||'',amount:r.amount,currency:r.currency})),['التاريخ','رقم القيد','طرفا القيد','البيان','المبلغ']);
+  }else if(['receipts','payments'].includes(page)){
     const records=newestFirst(await all(page));
 
     const title={
@@ -895,6 +884,8 @@ async function render(){
         <p class="hint">الرصيد الافتتاحي: ${moneyWithCurrency(account.openingBalance,account.currency)} · العملة: ${esc(curName(account.currency))}</p>
         <button class="btn light" onclick="cashStatement(${Number(account.id)})">عرض كشف الحساب</button>
         <button class="btn" onclick="printCashStatement(${Number(account.id)})">طباعة كشف</button>
+        <button class="btn light" onclick="editCashAccount(${Number(account.id)})">تعديل الاسم</button>
+        <button class="btn danger" onclick="deleteCashAccount(${Number(account.id)})">حذف الحساب</button>
       </div>`).join(''):`<div class="empty">لا توجد حسابات مالية حتى الآن</div>`);
   }
   normalizeVisibleDigits(root);
@@ -977,7 +968,7 @@ window.personForm=async(store,id=null)=>{
         <div class="form-grid">
           ${field('الاسم','name','text',old?.name||'',true)}
           ${field('رقم الجوال','phone','text',old?.phone||'')}
-          ${field('ملاحظات','note','text',old?.note||'')}
+          <div class="field"><label>ملاحظات</label><textarea name="note" rows="3" placeholder="اكتب ملاحظات السند">${esc(old?.note||'')}</textarea></div>
         </div>
         <button class="btn">حفظ البيانات</button>
       </form>
@@ -1215,6 +1206,32 @@ window.invoiceForm=async(store,editId=null)=>{
 
   let lines=old?.lines?.map(line=>({...line}))||[]; // الفاتورة الجديدة تبدأ بلا أصناف؛ التعديل يحتفظ بالأسطر القديمة
 
+  // ربط سطر الفاتورة بمعرّف الصنف مع التحقق من تطابق بياناته المحفوظة.
+  const normInvoiceText=value=>String(value??'').trim().replace(/\s+/g,' ').toLocaleLowerCase();
+  const resolveInvoiceProduct=line=>{
+    const lineId=line?.productId;
+    const lineCode=normInvoiceText(line?.code);
+    const lineName=normInvoiceText(line?.name);
+    const idMatch=(lineId!==undefined&&lineId!==null&&lineId!=='')
+      ?products.find(p=>String(p.id)===String(lineId))
+      :null;
+    const matchesSavedText=p=>
+      (!lineCode||normInvoiceText(p.code)===lineCode) &&
+      (!lineName||normInvoiceText(p.name)===lineName);
+    if(idMatch){
+      if((!lineCode&&!lineName)||matchesSavedText(idMatch))return idMatch;
+      // إذا كان المعرّف يشير إلى صنف مختلف عن وصف الفاتورة، لا نخمن صنفاً آخر.
+      if(lineCode&&lineName){
+        const exactPair=products.filter(p=>normInvoiceText(p.code)===lineCode&&normInvoiceText(p.name)===lineName);
+        return exactPair.length===1?exactPair[0]:null;
+      }
+      return null;
+    }
+    const exact=products.filter(p=>matchesSavedText(p)&&
+      ((lineCode&&normInvoiceText(p.code)===lineCode)||(lineName&&normInvoiceText(p.name)===lineName)));
+    return exact.length===1?exact[0]:null;
+  };
+
   const settings=await getSettings();
 
   const taxEnabled=old
@@ -1288,6 +1305,8 @@ window.invoiceForm=async(store,editId=null)=>{
 
       </div>
 
+      <div class="field"><label>خصم الفاتورة (مبلغ)</label><input name="discount" type="number" min="0" step="0.01" value="${old?.discount??0}" placeholder="أدخل قيمة الخصم"></div>
+
       <div class="invoice-total">
         المبلغ قبل الضريبة:
         <b id="subtotal">0</b>
@@ -1299,8 +1318,8 @@ window.invoiceForm=async(store,editId=null)=>{
 
         <br>
 
-        إجمالي الفاتورة:
-        <b id="invTotal">0</b>
+        الخصم: <b id="discountAmount">0</b><br>
+        إجمالي الفاتورة بعد الخصم: <b id="invTotal">0</b>
       </div>
 
       ${
@@ -1343,7 +1362,7 @@ window.invoiceForm=async(store,editId=null)=>{
           `
       }
 
-      ${field('ملاحظات الفاتورة','note','text',old?.note||'')}
+      <div class="field"><label>ملاحظات الفاتورة</label><textarea name="note" rows="3" placeholder="اكتب ملاحظات الفاتورة هنا">${esc(old?.note||'')}</textarea></div>
 
       <div class="form-actions">
         <button class="btn" type="submit" name="saveAction" value="save">حفظ</button>
@@ -1361,21 +1380,19 @@ window.invoiceForm=async(store,editId=null)=>{
       const currentLines=[
         ...$('#lines').querySelectorAll('.line-row')
       ].map(row=>{
-        const productId=Number(
-          row.querySelector('[name=productId]').value
-        );
-
-        const product=products.find(x=>x.id===productId);
-
+        const selectedValue=String(row.querySelector('[name=productId]').value||'');
+        const product=selectedValue && selectedValue!=='__historical__'
+          ?products.find(x=>String(x.id)===selectedValue)
+          :null;
+        const isHistorical=selectedValue==='__historical__';
         return {
-          productId,
-          code:product?.code||'',
-          name:product?.name||'',
+          productId:product?product.id:null,
+          code:product?(row.dataset.savedCode||product.code||''):(isHistorical?row.dataset.savedCode||'':''),
+          name:product?(row.dataset.savedName||product.name||''):(isHistorical?row.dataset.savedName||'':''),
           qty:num(row.querySelector('[name=qty]').value),
           price:num(row.querySelector('[name=price]').value)
         };
-
-      }).filter(line=>line.productId);
+      }).filter(line=>line.productId!==null||line.name||line.code);
 
       if(!currentLines.length){
         throw Error('أضف صنفاً واحداً على الأقل');
@@ -1391,7 +1408,7 @@ window.invoiceForm=async(store,editId=null)=>{
 
       const productMap=new Map(
         latestProducts.map(product=>[
-          product.id,
+          Number(product.id),
           {...product}
         ])
       );
@@ -1402,13 +1419,9 @@ window.invoiceForm=async(store,editId=null)=>{
       */
       if(old){
         for(const line of old.lines||[]){
-          const product=productMap.get(Number(line.productId));
-
-          if(product){
-            product.qty+=isSale
-              ?num(line.qty)
-              :-num(line.qty);
-          }
+          const matched=resolveInvoiceProduct(line);
+          const product=matched?productMap.get(Number(matched.id)):null;
+          if(product) product.qty+=isSale ? num(line.qty) : -num(line.qty);
         }
       }
 
@@ -1423,32 +1436,33 @@ window.invoiceForm=async(store,editId=null)=>{
         const product=productMap.get(Number(productId));
 
         if(!product){
-          throw Error('أحد الأصناف غير موجود');
+          // صنف تاريخي حُذف من المخزون: نحافظ عليه في الفاتورة دون تعديل المخزون.
+          continue;
         }
 
         // Negative stock is allowed for sales; the user is warned once below.
       }
 
-      const rawTotal=currentLines.reduce(
-        (sum,line)=>sum+line.qty*line.price,
-        0
-      );
+      const rawTotal=currentLines.reduce((sum,line)=>sum+line.qty*line.price,0);
+      const discount=Math.max(0,num(form.get('discount')));
+      if(discount>rawTotal+0.001)throw Error('الخصم لا يمكن أن يتجاوز قيمة الأصناف قبل الضريبة');
+      const discountedRaw=Math.max(0,rawTotal-discount);
 
       const enabled=form.get('taxEnabled')==='true';
       const rate=Math.max(0,num(form.get('taxRate')));
       const mode=form.get('taxMode');
 
-      let subtotal=rawTotal;
+      let subtotal=discountedRaw;
       let tax=0;
-      let total=rawTotal;
+      let total=discountedRaw;
 
       if(enabled&&rate>0){
         if(mode==='inclusive'){
           subtotal=rawTotal/(1+rate/100);
           tax=rawTotal-subtotal;
         }else{
-          tax=rawTotal*rate/100;
-          total=rawTotal+tax;
+          tax=discountedRaw*rate/100;
+          total=discountedRaw+tax;
         }
       }
 
@@ -1531,6 +1545,7 @@ window.invoiceForm=async(store,editId=null)=>{
       */
       for(const line of currentLines){
         const product=productMap.get(Number(line.productId));
+        if(!product) continue; // لا نعيد إنشاء صنف محذوف ولا نغيّر صنفاً آخر بالخطأ.
 
         product.qty+=isSale
           ?-line.qty
@@ -1548,7 +1563,7 @@ window.invoiceForm=async(store,editId=null)=>{
       }
 
       for(const [id,product] of productMap){
-        const original=latestProducts.find(x=>x.id===id);
+        const original=latestProducts.find(x=>Number(x.id)===Number(id));
 
         if(original&&product.qty!==original.qty){
           await put('products',product);
@@ -1568,6 +1583,7 @@ window.invoiceForm=async(store,editId=null)=>{
         currency:form.get('currency'),
         lines:currentLines,
         subtotal,
+        discount,
         tax,
         taxEnabled:enabled,
         taxRate:rate,
@@ -1630,69 +1646,74 @@ window.invoiceForm=async(store,editId=null)=>{
   form.elements.taxRate.value=taxRate;
   form.elements.taxMode.value=taxMode;
 
-  /* إضافة سطر صنف */
-  function addLineToUI(line={}){
-
-    const product=products.find(
-      x=>x.id===line.productId
-    )||products[0];
-
+  /* سطر الفاتورة: لا نستبدل الصنف التاريخي بصنف آخر عند تعذر المطابقة */
+  function addLineToUI(line={}, isExisting=!!(line.productId||line.code||line.name)){
+    const product=isExisting?resolveInvoiceProduct(line):null;
+    const originalCode=String(line.code||'');
+    const originalName=String(line.name||'');
     const row=document.createElement('div');
-
     row.className='line-row';
-
+    row.dataset.savedCode=originalCode;
+    row.dataset.savedName=originalName;
+    row.dataset.savedProductId=product?String(product.id):'';
+    const defaultPrice=line.price??(product?(isSale?product.price:product.cost):0);
     row.innerHTML=`
       <div class="field">
         <label>الصنف</label>
-
         <select name="productId">
-          ${opts(products.map(p=>[
-            p.id,
-            `${p.code||''} - ${p.name} (متوفر ${p.qty})`
-          ]))}
+          <option value="">اختر الصنف</option>
+          ${opts(products.map(p=>[p.id,`${p.code||''} - ${p.name} (متوفر ${p.qty})`]))}
         </select>
       </div>
-
       <div class="form-grid">
         ${field('الكمية','qty','number',line.qty??1)}
-        ${field(
-          'سعر الوحدة',
-          'price',
-          'number',
-          line.price??(isSale?product.price:product.cost)
-        )}
+        ${field('سعر الوحدة','price','number',defaultPrice)}
       </div>
       <div class="line-cost-hint" style="font-size:12px;background:#eef6ef;border:1px solid #cfe2d1;border-radius:8px;padding:6px 10px;margin:4px 0 8px;color:#245b35">
-        تكلفة الوحدة: <b class="line-cost-value">${money(product.cost,product.currency||'SAR')}</b>
+        تكلفة الوحدة: <b class="line-cost-value">${product?money(product.cost,product.currency||'SAR'):'—'}</b>
       </div>
-
-      <button type="button" class="btn danger remove-line">
-        حذف السطر
-      </button>
+      <button type="button" class="btn danger remove-line">حذف السطر</button>
     `;
-
     $('#lines').append(row);
+    const select=row.querySelector('[name=productId]');
+    if(product){
+      select.value=String(product.id);
+      const selectedOption=[...select.options].find(o=>o.value===String(product.id));
+      if(selectedOption&&(originalCode||originalName)) selectedOption.textContent=`${originalCode||product.code||''} - ${originalName||product.name}`;
+    }else if(isExisting){
+      const historical=document.createElement('option');
+      historical.value='__historical__';
+      historical.textContent=`${originalCode} - ${originalName||'صنف تاريخي غير مرتبط بالمخزون'}`;
+      select.appendChild(historical);
+      select.value='__historical__';
+    }else if(product){
+      select.value=String(product.id);
+    }
 
-    row.querySelector('[name=productId]').value=
-      line.productId||product.id;
-
-    const updateLineCost=()=>{
-      const selected=products.find(x=>Number(x.id)===Number(row.querySelector('[name=productId]').value));
-      row.querySelector('.line-cost-value').textContent=selected?money(selected.cost,selected.currency||'SAR'):'—';
-    };
-    row.querySelector('[name=productId]').addEventListener('change',updateLineCost);
-    updateLineCost();
-
-    row.querySelector('.remove-line').onclick=()=>{
-      row.remove();
+    const updateLineSelection=()=>{
+      const selected=products.find(p=>String(p.id)===String(select.value));
+      if(selected){
+        row.dataset.savedProductId=String(selected.id);
+        row.dataset.savedCode=String(selected.code||'');
+        row.dataset.savedName=String(selected.name||'');
+        row.querySelector('.line-cost-value').textContent=money(selected.cost,selected.currency||'SAR');
+      }else if(select.value==='__historical__'){
+        row.dataset.savedProductId='';
+        row.querySelector('.line-cost-value').textContent='—';
+      }else{
+        row.dataset.savedProductId='';
+        row.dataset.savedCode='';
+        row.dataset.savedName='';
+        row.querySelector('.line-cost-value').textContent='—';
+      }
       calcTotal();
     };
-
+    select.addEventListener('change',updateLineSelection);
+    row.querySelector('.remove-line').onclick=()=>{row.remove();calcTotal();};
     row.querySelectorAll('input,select').forEach(input=>{
       input.addEventListener('input',calcTotal);
       input.addEventListener('change',calcTotal);
     });
-
     calcTotal();
   }
 
@@ -1903,7 +1924,7 @@ window.invoiceForm=async(store,editId=null)=>{
     });
   }
 
-  ['taxEnabled','taxRate','taxMode','currency'].forEach(name=>{
+  ['taxEnabled','taxRate','taxMode','currency','discount'].forEach(name=>{
     form.elements[name].addEventListener('change',calcTotal);
   });
 
@@ -1934,28 +1955,31 @@ window.calcTotal=()=>{
     return sum+quantity*price;
   },0);
 
+  const discount=Math.max(0,num(form.elements.discount?.value));
+  const discountedRaw=Math.max(0,raw-discount);
   const enabled=form.elements.taxEnabled.value==='true';
   const rate=Math.max(0,num(form.elements.taxRate.value));
   const mode=form.elements.taxMode.value;
 
-  let subtotal=raw;
+  let subtotal=discountedRaw;
   let tax=0;
-  let total=raw;
+  let total=discountedRaw;
 
   if(enabled&&rate>0){
 
     if(mode==='inclusive'){
-      subtotal=raw/(1+rate/100);
-      tax=raw-subtotal;
+      subtotal=discountedRaw/(1+rate/100);
+      tax=discountedRaw-subtotal;
     }else{
-      tax=raw*rate/100;
-      total=raw+tax;
+      tax=discountedRaw*rate/100;
+      total=discountedRaw+tax;
     }
   }
 
   const currency=form.elements.currency.value;
 
   $('#subtotal').textContent=money(subtotal,currency);
+  if($('#discountAmount'))$('#discountAmount').textContent=money(discount,currency);
   $('#taxAmount').textContent=money(tax,currency);
   $('#invTotal').textContent=money(total,currency);
 
@@ -1986,6 +2010,42 @@ window.calcTotal=()=>{
 /* =====================================
    سندات القبض والصرف والمصروفات
 ===================================== */
+
+function journalAccountKey(type,id){return `${type}:${id}`;}
+async function journalAccounts(currency){
+ const [cash,customers,suppliers,employees]=await Promise.all([all('cashAccounts'),all('customers'),all('suppliers'),all('employees')]);
+ return [
+  ...cash.filter(x=>x.currency===currency).map(x=>({type:'cash',id:x.id,name:x.name})),
+  ...customers.map(x=>({type:'customers',id:x.id,name:x.name})),
+  ...suppliers.map(x=>({type:'suppliers',id:x.id,name:x.name})),
+  ...employees.map(x=>({type:'employees',id:x.id,name:x.name})),
+  {type:'expense',id:0,name:'المصروفات'}
+ ];
+}
+function journalSideHtml(side,title,type='cash',id=''){
+ return `<section class="journal-side" data-side="${side}" style="border:1px solid #dce6df;border-radius:12px;padding:12px;margin:8px 0"><h3>${title}</h3><div class="form-grid"><div class="field"><label>نوع الحساب</label><select name="${side}Type" required><option value="cash">صندوق أو بنك</option><option value="customers">عميل</option><option value="suppliers">مورد</option><option value="employees">موظف</option><option value="expense">المصروفات</option></select></div><div class="field journal-pick"><label>اختر الحساب</label><input name="${side}Search" list="${side}Choices" autocomplete="off" placeholder="ابدأ بكتابة الاسم"><datalist id="${side}Choices"></datalist></div></div></section>`;
+}
+window.journalForm=async(editId=null)=>{
+ const old=editId?(await all('journals')).find(x=>Number(x.id)===Number(editId)):null;
+ const currency=old?.currency||currencies[0][0];
+ modal(old?'تعديل قيد يومية':'قيد يومية',`<form id="journalForm"><div class="form-grid">${field('التاريخ','date','date',old?.date||today(),true)}${sel('العملة','currency',currencies)}</div><div class="form-grid">${journalSideHtml('debit','الحساب المدين')}${journalSideHtml('credit','الحساب الدائن')}</div><div class="form-grid">${field('المبلغ','amount','number',old?.amount??'',true)}${field('البيان','note','text',old?.note||'',true)}</div><div class="form-actions"><button class="btn" type="submit" value="save">حفظ القيد</button><button class="btn gold" type="submit" value="print">حفظ وطباعة</button></div></form>`,async(form,el,submitter)=>{
+  const cur=form.get('currency'),amount=num(form.get('amount'));if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
+  const resolveSide=async side=>{const type=form.get(side+'Type'),raw=form.get(side+'Search').trim();if(type==='expense')return {type,id:0,name:'المصروفات'};const list=await journalAccounts(cur);const matches=list.filter(a=>a.type===type);const found=matches.find(a=>String(a.id)===raw||a.name.replace(/^(عميل|مورد|موظف):?\s*/,'').toLowerCase()===raw.toLowerCase());if(!found)throw Error(type==='customers'?'اختر عميلاً موجوداً من الاقتراحات':type==='suppliers'?'اختر مورداً موجوداً من الاقتراحات':type==='employees'?'اختر موظفاً موجوداً من الاقتراحات':'اختر صندوقاً أو بنكاً موجوداً');return found;};
+  const debit=await resolveSide('debit'),credit=await resolveSide('credit');if(debit.type===credit.type&&String(debit.id)===String(credit.id))throw Error('يجب اختيار حسابين مختلفين');
+  const data={...(old||{}),date:form.get('date'),currency:cur,debitType:debit.type,debitId:Number(debit.id),debitName:debit.name,creditType:credit.type,creditId:Number(credit.id),creditName:credit.name,amount,note:form.get('note'),updatedAt:new Date().toISOString()};let id;if(old){await put('journals',data);id=old.id;}else id=await add('journals',{...data,createdAt:new Date().toISOString()});if(submitter?.value==='print')await printJournal(id);
+ });
+ const form=$('#journalForm');form.elements.currency.value=currency;
+ const configure=async(side,initialType,initialId)=>{
+  const typeEl=form.elements[side+'Type'],input=form.elements[side+'Search'],listEl=$('#'+side+'Choices');typeEl.value=initialType||'cash';
+  const refresh=async()=>{const type=typeEl.value;const accounts=await journalAccounts(form.elements.currency.value);const choices=accounts.filter(a=>a.type===type);if(type==='expense'){input.parentElement.style.display='none';input.value='';return;}input.parentElement.style.display='';input.value='';const fillOptions=q=>{const matches=choices.filter(a=>!q||a.name.toLowerCase().startsWith(q));listEl.innerHTML=matches.map(a=>`<option value="${esc(a.name)}"></option>`).join('');};fillOptions('');input.placeholder=type==='cash'?'اختر الصندوق أو البنك':type==='customers'?'اكتب بداية اسم العميل':type==='suppliers'?'اكتب بداية اسم المورد':'اكتب بداية اسم الموظف';input.dataset.accountId='';input.oninput=()=>{const q=input.value.trim().toLowerCase();fillOptions(q);const exact=choices.find(a=>a.name.toLowerCase()===q);input.dataset.accountId=exact?String(exact.id):'';};};
+  typeEl.onchange=refresh;await refresh();if(initialType==='expense'){input.value='';}else if(initialId!=null){const a=(await journalAccounts(form.elements.currency.value)).find(x=>x.type===initialType&&Number(x.id)===Number(initialId));if(a)input.value=a.name;}
+ };
+ await configure('debit',old?.debitType||'cash',old?.debitId);await configure('credit',old?.creditType||'cash',old?.creditId);
+ form.elements.currency.onchange=async()=>{await configure('debit',form.elements.debitType.value,null);await configure('credit',form.elements.creditType.value,null);};
+};
+window.removeJournal=async id=>{if(!confirm('هل تريد حذف القيد؟'))return;await del('journals',id);render();};
+window.printJournal=async id=>{const r=(await all('journals')).find(x=>Number(x.id)===Number(id));if(!r)return;printRegister(`قيد يومية رقم ${r.id}`,[{date:r.date,number:r.id,party:`مدين: ${r.debitName} / دائن: ${r.creditName}`,description:r.note,amount:r.amount,currency:r.currency}],['التاريخ','رقم القيد','الحسابان','البيان','المبلغ']);};
+function printRegister(title,rows,headers){const w=window.open('','_blank');if(!w){toast('اسمح بالنوافذ المنبثقة للطباعة');return;}const body=rows.slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(r=>`<tr><td>${esc(r.date||'')}</td><td>${esc(r.number??'')}</td><td>${esc(r.party||'')}</td><td>${esc(r.description||'')}</td><td>${money(r.amount,r.currency||'SAR')}</td></tr>`).join('');w.document.write(`<!doctype html><html dir="rtl"><meta charset="utf-8"><title>${title}</title>${printBaseStyles()}<h2>${title}</h2><table><thead><tr>${headers.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${body||`<tr><td colspan="5">لا توجد بيانات</td></tr>`}</tbody></table><script>window.onload=()=>window.print()<\/script></html>`);w.document.close();}
 
 window.voucherForm=async (store,editId=null)=>{
   const isReceipt=store==='receipts',isPayment=store==='payments',isExpense=store==='expenses';
@@ -2044,11 +2104,11 @@ function isCashSettledReturn(record){
 
 async function ledger(kind,id){
 
-  const [invoices,receipts,payments,expenses,returns]=await Promise.all([
+  const [invoices,receipts,payments,expenses,returns,journals]=await Promise.all([
     all(kind==='customers'?'sales':'purchases'),
     all('receipts'),
     all('payments'),
-    all('expenses'),all(kind==='customers'?'salesReturns':'purchaseReturns')
+    all('expenses'),all(kind==='customers'?'salesReturns':'purchaseReturns'),all('journals')
   ]);
 
   let rows=[];
@@ -2128,9 +2188,11 @@ async function ledger(kind,id){
     receipts.filter(x=>x.partyId===id&&x.partyType==='employees').forEach(record=>rows.push({type:'سند قبض من الموظف',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
   }
 
-  return rows.sort((a,b)=>
-    a.date.localeCompare(b.date)||a.id-b.id
-  );
+  journals.forEach(j=>{
+    const matchesDebit=j.debitType===kind&&Number(j.debitId)===Number(id),matchesCredit=j.creditType===kind&&Number(j.creditId)===Number(id);
+    if(matchesDebit||matchesCredit){let plus=0,minus=0;if(kind==='suppliers'){plus=matchesCredit?j.amount:0;minus=matchesDebit?j.amount:0;}else{plus=matchesDebit?j.amount:0;minus=matchesCredit?j.amount:0;}rows.push({type:`قيد يومية #${j.id} (${matchesDebit?'مدين':'دائن'})`,id:j.id,date:j.date,currency:j.currency,plus,minus,accountName:matchesDebit?j.creditName:j.debitName,ref:j});}
+  });
+  return rows.sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
 }
 
 
@@ -2492,6 +2554,7 @@ window.removeReturn=async(returnStore,id)=>{
 ===================================== */
 
 window.printDoc=async(store,id)=>{
+  if(store==='journals'){await printJournal(id);return;}
   const record=(await all(store)).find(item=>item.id===Number(id));if(!record){toast('المستند غير موجود');return;}
   const isSale=store==='sales'||store==='salesReturns',isPurchase=store==='purchases'||store==='purchaseReturns',isReturn=store==='salesReturns'||store==='purchaseReturns',isReceipt=store==='receipts',isPayment=store==='payments',isExpense=store==='expenses',isTransfer=store==='cashTransfers';
   const printAmount=value=>new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(num(value));
@@ -2520,14 +2583,18 @@ window.printDoc=async(store,id)=>{
   const invoiceFooterImage=isSale?printSettings.invoiceFooterImage||'':'';
   const barcode=isSale?code39Svg(record.id):'';
   const detailBlock=isSale||isPurchase?`<div class="info"><div>الطرف: ${esc(partyName||'—')}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:isTransfer?`<div class="info"><div>رقم التحويل: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>من حساب: ${esc(record.fromAccountName)}</div><div>إلى حساب: ${esc(record.toAccountName)}</div><div>العملة: ${esc(record.currency)}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.note||'—')}</div></div>`:`<div class="info"><div>رقم السند: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>الطرف: ${esc(partyName||'—')}</div><div>الحساب المالي: ${esc(record.accountName||'—')}</div><div>العملة: ${esc(record.currency||'')}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.title||record.note||'—')}</div></div>`;
-  const itemBlock=isSale||isPurchase?`<table class="invoice-items"><thead><tr>${isSale?'':'<th>رقم الصنف</th>'}<th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${printAmount(record.subtotal)}</div><div>الضريبة (${westernDigits(record.taxRate||0)}%): ${printAmount(record.tax)}</div><h3>الإجمالي مع الضريبة: ${printAmount(record.total)}</h3>${isSale?`<div>المدفوع: ${printAmount(paid)}</div><div>المتبقي: ${printAmount(remaining)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
-  const notesBlock=isSale&&invoiceNotes.trim()?`<div class="invoice-notes"><b>ملاحظات وشروط الاستبدال والاسترجاع</b>${invoiceNotes.split(/\r?\n/).filter(Boolean).map(line=>`<div>${esc(line)}</div>`).join('')}</div>`:'';
+  const notesText=String(record.note||'').trim();
+  const notesBlock=notesText?`<div class="invoice-notes"><b>ملاحظات</b>${notesText.split(/\r?\n/).filter(Boolean).map(line=>`<div>${esc(line)}</div>`).join('')}</div>`:'';
+  const discountBlock=(isSale||isPurchase)&&num(record.discount)>0?`<div>الخصم: ${printAmount(record.discount)}</div>`:'';
+  const itemBlock=isSale||isPurchase?`<table class="invoice-items"><thead><tr>${isSale?'':'<th>رقم الصنف</th>'}<th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${printAmount(record.subtotal)}</div>${discountBlock}<div>الضريبة (${westernDigits(record.taxRate||0)}%): ${printAmount(record.tax)}</div><h3>الإجمالي مع الضريبة: ${printAmount(record.total)}</h3>${isSale?`<div>المدفوع: ${printAmount(paid)}</div><div>المتبقي: ${printAmount(remaining)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
   const thermalCss='@page{size:70mm auto;margin:0}html,body{width:70mm!important;min-width:70mm!important;max-width:70mm!important;margin:0!important;padding:0!important}body{box-sizing:border-box;width:58mm!important;padding:1.5mm!important;font-size:9.5px;line-height:1.2;overflow:visible!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}.org-header{display:block;width:100%;text-align:center;border:0;border-bottom:1px solid #555;padding:0 0 1mm;margin:0 0 1mm;break-inside:avoid;page-break-inside:avoid}.org-logo{display:block;width:100%!important;max-width:100%!important;max-height:22mm!important;height:auto!important;object-fit:contain;margin:0 auto 1mm}.org-details h2{font-size:13px;font-weight:800;line-height:1.2;margin:0 0 .5mm}.org-details div{font-size:9.5px;font-weight:700;line-height:1.2;margin:.15mm 0}.sale-title{font-size:13.5px;font-weight:800;text-align:center;border:1px solid #333;border-radius:1.5mm;padding:.8mm;margin:1mm 0 1mm;break-inside:avoid;page-break-inside:avoid}.info{width:100%;margin:.8mm 0;padding:.5mm 0;border:0;border-radius:0;font-size:9px;line-height:1.2;text-align:center;break-inside:avoid;page-break-inside:avoid}.info div{margin:.2mm 0;text-align:center}.center{width:100%;text-align:center;break-inside:avoid;page-break-inside:avoid}.barcode{display:block;width:92%!important;max-width:92%!important;height:10mm!important;margin:.5mm auto}.center>div{font-size:9px;font-weight:700}h1{font-size:13.5px;margin:.8mm 0}.invoice-items{width:100%!important;max-width:100%!important;table-layout:fixed;border-collapse:collapse;margin:.8mm 0;font-size:8.8px;break-inside:auto}.invoice-items th,.invoice-items td{border:0!important;border-bottom:.25mm solid #777!important;padding:.65mm .25mm;text-align:center!important;vertical-align:middle;overflow-wrap:normal;word-break:normal;white-space:normal;line-height:1.18}.invoice-items thead{border-top:.3mm solid #333;border-bottom:.4mm solid #333}.invoice-items th{font-size:8.5px;font-weight:800;background:transparent!important}.invoice-items th:nth-child(1),.invoice-items td:nth-child(1){width:40%;text-align:center!important;overflow-wrap:anywhere}.invoice-items th:nth-child(2),.invoice-items td:nth-child(2){width:10%;white-space:nowrap}.invoice-items th:nth-child(3),.invoice-items td:nth-child(3){width:16%;white-space:nowrap}.invoice-items th:nth-child(4),.invoice-items td:nth-child(4){width:16%;white-space:nowrap}.invoice-items th:nth-child(5),.invoice-items td:nth-child(5){width:18%;white-space:nowrap}.invoice-items tr{break-inside:avoid;page-break-inside:avoid}.total{width:100%;padding:.5mm 0;margin-top:.8mm;border:0;border-radius:0;font-size:9px;line-height:1.2;break-inside:avoid;page-break-inside:avoid}.total>div{margin:.25mm 0;text-align:center}.total h3{font-size:12px;font-weight:800;overflow-wrap:anywhere;white-space:normal;margin:.7mm 0;text-align:center;border:1px solid #333;border-radius:1mm;padding:1mm}.total h4{font-size:9px;margin:.6mm 0 .3mm;text-align:center}.total table{font-size:8.8px;margin:.3mm 0}.total table th,.total table td{border:0!important;border-bottom:.2mm solid #aaa!important;padding:.5mm;text-align:center}.invoice-notes{width:100%;border-top:1px dashed #555;padding-top:.8mm;margin-top:.8mm;font-size:9.2px;font-weight:700;line-height:1.3;text-align:center;overflow-wrap:anywhere;break-inside:auto}.invoice-notes b{display:block;text-align:center;font-size:10px;font-weight:800;margin-bottom:.5mm}.invoice-notes div{margin:.25mm 0;text-align:center;font-weight:700}.footer{text-align:center;margin:.7mm 0;font-size:8.5px;line-height:1.15;break-inside:avoid;page-break-inside:avoid}.footer p{margin:.25mm 0}.decorative-barcode-wrap{width:100%;margin:.6mm 0 0;break-inside:avoid;page-break-inside:avoid}.decorative-barcode{display:block;width:92%;height:7mm;margin:auto}.invoice-footer-image{display:block!important;width:106%!important;max-width:106%!important;min-width:0!important;height:auto!important;max-height:21mm!important;object-fit:contain!important;margin:.5mm auto 0;padding:0;break-inside:avoid;page-break-inside:avoid}img{max-width:100%;height:auto}*{box-sizing:border-box}';
   const css=isThermal?thermalCss:'@page{size:A4;margin:12mm}';
   const html=`<html dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>${printBaseStyles(css)}</head><body class="${isSale?'sale-thermal':''}">${orgHeader}<h1 class="${isSale?'sale-title':''}">${title}</h1>${isSale?`<div class="center">${barcode}<div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:''}${detailBlock}${itemBlock}${notesBlock}<div class="footer"><p>شكراً لتعاملكم معنا</p><p>تاريخ الطباعة: ${westernDigits(today())}</p></div>${isSale&&invoiceFooterImage?`<div class="decorative-barcode-wrap"><img class="invoice-footer-image" src="${invoiceFooterImage}" alt="صورة أسفل الفاتورة"></div>`:''}</body></html>`;
   openPrintWindow(html);
 };
 
+
+window.removeOrderItem=async id=>{await del('orders',Number(id));toast('تم حذف الصنف من كشف الطلبات');if(typeof window.refreshOrderListAfterDelete==='function')window.refreshOrderListAfterDelete(Number(id));};
 
 /* =====================================
    حذف السجلات
@@ -2749,6 +2816,35 @@ window.cashForm=()=>{
 
 
 
+/* تعديل وحذف الحسابات المالية مع حماية الحسابات المرتبطة بحركات */
+async function cashAccountUsage(id){
+ const [sales,receipts,payments,expenses,salesReturns,purchaseReturns,transfers,journals]=await Promise.all([
+  all('sales'),all('receipts'),all('payments'),all('expenses'),all('salesReturns'),all('purchaseReturns'),all('cashTransfers'),all('journals')
+ ]);
+ let count=0;
+ sales.forEach(r=>(r.payments||[]).forEach(x=>{if(Number(x.accountId)===Number(id))count++;}));
+ [receipts,payments,expenses,salesReturns,purchaseReturns].forEach(rows=>rows.forEach(r=>{if(Number(r.accountId)===Number(id))count++;}));
+ transfers.forEach(r=>{if(Number(r.fromAccountId)===Number(id)||Number(r.toAccountId)===Number(id))count++;});
+ journals.forEach(r=>{if((r.debitType==='cash'&&Number(r.debitId)===Number(id))||(r.creditType==='cash'&&Number(r.creditId)===Number(id)))count++;});
+ return count;
+}
+window.editCashAccount=async id=>{
+ const account=(await all('cashAccounts')).find(a=>Number(a.id)===Number(id));if(!account)return;
+ const html=`<form><div class="field"><label>اسم الحساب</label><input name="name" value="${esc(account.name)}" required></div><p class="hint">النوع والعملة لا يتغيران حتى لا تتأثر الحركات السابقة.</p><button class="btn">حفظ الاسم</button></form>`;
+ modal('تعديل اسم الحساب',html,async form=>{const name=String(form.get('name')||'').trim();if(!name)throw Error('اكتب اسم الحساب');const allAccounts=await all('cashAccounts');if(allAccounts.some(a=>a.id!==account.id&&a.currency===account.currency&&a.type===account.type&&String(a.name).trim().toLowerCase()===name.toLowerCase()))throw Error('يوجد حساب آخر بالاسم نفسه والنوع والعملة');await put('cashAccounts',{...account,name});
+  // تحديث أسماء الحسابات المحفوظة في التحويلات دون المساس بالمبالغ.
+  for(const tr of await all('cashTransfers')){let changed=false;if(Number(tr.fromAccountId)===Number(id)){tr.fromAccountName=name;changed=true;}if(Number(tr.toAccountId)===Number(id)){tr.toAccountName=name;changed=true;}if(changed)await put('cashTransfers',tr);}
+ });
+};
+window.deleteCashAccount=async id=>{
+ const account=(await all('cashAccounts')).find(a=>Number(a.id)===Number(id));if(!account)return;
+ const used=await cashAccountUsage(id);
+ if(used){alert(`لا يمكن حذف الحساب «${account.name}» لوجود ${used} عملية مرتبطة به. احتفظ به حتى لا تتأثر السجلات المحاسبية.`);return;}
+ if(!confirm(`هل تريد حذف الحساب «${account.name}»؟ لا يمكن التراجع عن الحذف.`))return;
+ await del('cashAccounts',account.id);await render();toast('تم حذف الحساب');
+};
+
+
 /* تحويل بين الصناديق والبنوك */
 window.cashTransferForm=async()=>{
   const accounts=await all('cashAccounts');
@@ -2765,16 +2861,34 @@ window.cashTransferForm=async()=>{
     <div class="form-actions"><button class="btn" type="submit" name="saveAction" value="save">حفظ</button><button class="btn gold" type="submit" name="saveAction" value="print">حفظ وطباعة</button></div>
   </form>`;
   modal('تحويل بين الصناديق والبنوك',html,async (form,formElement,submitter)=>{
-    const currency=form.get('currency'),from=accounts.find(a=>a.id===Number(form.get('fromAccountId'))),to=accounts.find(a=>a.id===Number(form.get('toAccountId'))),amount=num(form.get('amount'));
-    if(!from||!to||from.id===to.id)throw Error('اختر حسابين مختلفين');
+    const currency=form.get('currency');
+    const from=accounts.find(a=>Number(a.id)===Number(form.get('fromAccountId')));
+    const to=accounts.find(a=>Number(a.id)===Number(form.get('toAccountId')));
+    const amount=num(form.get('amount'));
+    if(!from||!to||Number(from.id)===Number(to.id))throw Error('اختر حسابين مختلفين');
     if(from.currency!==currency||to.currency!==currency)throw Error('يجب أن تكون عملة الحسابين مطابقة لعملة التحويل');
     if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
-    const savedId=await add('cashTransfers',{date:form.get('date'),currency,fromAccountId:from.id,fromAccountName:from.name,toAccountId:to.id,toAccountName:to.name,amount,note:form.get('note'),createdAt:new Date().toISOString()});
+    const savedId=await add('cashTransfers',{
+      date:form.get('date'),currency,
+      fromAccountId:from.id,fromAccountName:from.name,
+      toAccountId:to.id,toAccountName:to.name,
+      amount,note:form.get('note'),createdAt:new Date().toISOString()
+    });
     if(submitter?.value==='print') await printDoc('cashTransfers',savedId);
   });
   const form=$('#cashTransferForm');
-  const sync=()=>{const currency=form.elements.currency.value;for(const name of ['fromAccountId','toAccountId']){const list=accounts.filter(a=>a.currency===currency);form.elements[name].innerHTML=opts(list.map(a=>[a.id,a.name]));}};
-  form.elements.currency.value=accounts[0].currency;sync();form.elements.currency.onchange=sync;
+  const sync=()=>{
+    const currency=form.elements.currency.value;
+    for(const name of ['fromAccountId','toAccountId']){
+      const list=accounts.filter(a=>a.currency===currency);
+      const previous=form.elements[name].value;
+      form.elements[name].innerHTML=opts(list.map(a=>[a.id,a.name]));
+      if(list.some(a=>String(a.id)===previous))form.elements[name].value=previous;
+    }
+  };
+  form.elements.currency.value=accounts[0].currency;
+  sync();
+  form.elements.currency.onchange=sync;
 };
 
 /* =====================================
@@ -3059,7 +3173,7 @@ window.printCashStatement=async id=>{
 
   receipts.forEach(record=>{
     if(
-      Number(record.accountId)===account.id&&
+      Number(record.accountId)===Number(account.id)&&
       record.currency===account.currency
     ){
       rows.push({
@@ -3074,7 +3188,7 @@ window.printCashStatement=async id=>{
 
   payments.forEach(record=>{
     if(
-      Number(record.accountId)===account.id&&
+      Number(record.accountId)===Number(account.id)&&
       record.currency===account.currency
     ){
       rows.push({
@@ -3089,7 +3203,7 @@ window.printCashStatement=async id=>{
 
   expenses.forEach(record=>{
     if(
-      Number(record.accountId)===account.id&&
+      Number(record.accountId)===Number(account.id)&&
       record.currency===account.currency
     ){
       rows.push({
@@ -3207,7 +3321,7 @@ window.backupData=async()=>{
     'settings',
     'employees',
     'cashAccounts',
-    'cashTransfers','salesReturns','purchaseReturns'
+    'cashTransfers','salesReturns','purchaseReturns','journals','orders'
   ];
 
   const backup={
@@ -3286,12 +3400,12 @@ window.restoreBackup=()=>{
         'settings',
         'employees',
         'cashAccounts',
-        'cashTransfers','salesReturns','purchaseReturns'
+        'cashTransfers','salesReturns','purchaseReturns','journals','orders'
       ];
 
       for(const store of stores){
         if(!Array.isArray(backup.data[store])){
-          if(['cashTransfers','salesReturns','purchaseReturns'].includes(store)){backup.data[store]=[];continue;}
+          if(['cashTransfers','salesReturns','purchaseReturns','journals','orders'].includes(store)){backup.data[store]=[];continue;}
           throw Error(`بيانات ${store} غير موجودة أو غير صحيحة`);
         }
       }
@@ -3330,24 +3444,14 @@ window.restoreBackup=()=>{
 
 async function clearStore(storeName){
 
-  if(stores.includes(storeName)){
-    const existing=await all(storeName);
-    for(const record of existing){if(record?.id!=null)await queueSyncChange(storeName,record.id,null,true);}
+  if(!stores.includes(storeName))return;
+  requireCloud();
+  const rows=await cloudRows(storeName);
+  for(const row of rows){
+    const {__cloudRecordId,...record}=row;
+    await del(storeName,record.id);
   }
-  return new Promise((resolve,reject)=>{
-
-    const transaction=db.transaction(
-      storeName,
-      'readwrite'
-    );
-
-    const request=transaction.objectStore(storeName).clear();
-
-    request.onsuccess=()=>resolve();
-    request.onerror=()=>reject(request.error);
-    transaction.onerror=()=>reject(transaction.error);
-
-  });
+  return true;
 }/* =====================================
    سلفة الموظف
 ===================================== */
@@ -3573,9 +3677,8 @@ window.addEventListener('load',async()=>{
 
   try{
 
-    // يجب فتح قاعدة البيانات قبل أي قراءة أو كتابة.
-    db=await openDB();
-
+    // لا توجد قاعدة بيانات محلية لسجلات العمل في v59.
+    db=true;
     const authenticated=await initializeAuthentication();
     if(!authenticated)return;
     await render();

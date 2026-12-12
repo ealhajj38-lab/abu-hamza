@@ -955,3 +955,6 @@ body.auth-locked .topbar,body.auth-locked .shell{visibility:hidden}
 .table-wrap td:last-child .btn{margin:2px 1px;white-space:nowrap}
 #returnEditor .return-qty{min-width:76px;text-align:center}
 #returnEditor .panel{margin-bottom:12px}
+
+/* v54 orders and invoice discount */
+#lowStockResults input[type=checkbox]{width:20px;height:20px}.invoice-total{line-height:2}.field textarea{width:100%;min-height:76px;padding:10px;border:1px solid #ccd8d0;border-radius:9px;font:inherit}
