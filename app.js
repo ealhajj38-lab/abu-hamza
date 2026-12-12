@@ -1,9 +1,9 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=9; // v53: تنظيم واجهة القيود وإصلاح تكرار الحسابات المالية
+const DB='abu_hamza_db', VER=10; // v54: الخصومات وصفحة الطلبات
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
-  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns','cashCustomers','journals'
+  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns','cashCustomers','journals','orders'
 ];
 
 const currencies=[
@@ -706,6 +706,22 @@ async function render(){
     const rows=[]; for(const inv of purchases)for(const l of inv.lines||[])rows.push({type:'شراء',date:inv.supplierInvoiceDate||inv.date,invoice:inv.supplierInvoiceNo||inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of sales)for(const l of inv.lines||[])rows.push({type:'بيع',date:inv.date,invoice:inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of purchases){} for(const r of purchaseReturns)for(const l of r.lines||[])rows.push({type:'مردود شراء',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:-num(l.qty),price:l.price}); for(const r of salesReturns)for(const l of r.lines||[])rows.push({type:'مردود بيع',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:num(l.qty),price:l.price});
     root.innerHTML=head('حركة الأصناف')+`<div class="form-grid"><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="moveSearch" placeholder="ابحث عن صنف"></div><div class="field"><label>نوع الحركة</label><select id="moveType"><option value="all">كل الحركات</option><option value="شراء">المشتريات</option><option value="بيع">المبيعات</option><option value="مردود شراء">مردود المشتريات</option><option value="مردود بيع">مردود المبيعات</option></select></div></div><div id="movementTable"></div>`;
     const draw=()=>{const q=$('#moveSearch').value.toLowerCase(),t=$('#moveType').value;const filtered=newestFirst(rows).filter(r=>(t==='all'||r.type===t)&&(`${r.code} ${r.name}`).toLowerCase().includes(q));$('#movementTable').innerHTML=table(['الحركة','التاريخ','رقم الفاتورة','المورد/العميل','كود الصنف','الصنف','الكمية','سعر الوحدة'],filtered.map(r=>`<tr><td>${r.type}</td><td>${r.date}</td><td>${esc(r.invoice)}</td><td>${esc(r.party)}</td><td>${esc(r.code||'')}</td><td>${esc(r.name)}</td><td>${r.qty}</td><td>${money(r.price,'SAR')}</td></tr>`).join(''));};$('#moveSearch').oninput=draw;$('#moveType').onchange=draw;draw();
+  }else if(page==='orders'){
+    const [products,orderRows]=await Promise.all([all('products'),all('orders')]);
+    const draw=()=>{
+      const limit=Math.max(0,num($('#orderThreshold').value));
+      const q=$('#orderSearch').value.trim().toLowerCase();
+      const candidates=products.filter(p=>q?(`${p.code||''} ${p.name||''}`.toLowerCase().includes(q)):num(p.qty)<limit);
+      $('#lowStockResults').innerHTML=table(['اختيار','رقم الصنف','اسم الصنف','المتوفر','كمية الطلب'],candidates.map(p=>`<tr><td><input type="checkbox" class="orderPick" data-id="${p.id}"></td><td>${esc(p.code||'')}</td><td>${esc(p.name)}</td><td>${num(p.qty)}</td><td><input class="orderQty" data-id="${p.id}" type="number" min="1" value="1" style="max-width:90px"></td></tr>`).join('')||'<tr><td colspan="5">لا توجد أصناف أقل من الحد المحدد</td></tr>');
+      const rows=orderRows.slice().sort((a,b)=>Number(a.id)-Number(b.id));
+      $('#orderList').innerHTML=table(['رقم الصنف','اسم الصنف','كمية الطلب','إجراء'],rows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td><td><button class="btn danger" onclick="removeOrderItem(${r.id})">حذف</button></td></tr>`).join('')||'<tr><td colspan="4">كشف الطلبات فارغ</td></tr>');
+    };
+    root.innerHTML=head('طلبات الأصناف')+`<div class="panel"><h3>الأصناف الأقل من كمية محددة</h3><div class="form-grid"><div class="field"><label>أصناف أقل من</label><input id="orderThreshold" type="number" min="0" value="5"></div><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="orderSearch" placeholder="ابحث في المخزون"></div></div><div id="lowStockResults"></div><button class="btn" id="addPickedOrders">إضافة المحدد إلى كشف الطلبات</button></div><div class="panel"><h3>إضافة صنف يدوي غير مسجل بالمخزون</h3><div class="form-grid"><div class="field"><label>رقم الصنف (اختياري)</label><input id="manualOrderCode"></div><div class="field"><label>اسم الصنف</label><input id="manualOrderName"></div><div class="field"><label>كمية الطلب</label><input id="manualOrderQty" type="number" min="1" value="1"></div></div><button class="btn light" id="addManualOrder">إضافة للكشف فقط</button></div><div class="panel"><div class="section-head"><h3>كشف الطلبات</h3><button class="btn gold" id="printOrderList">طباعة كشف الطلبات</button></div><div id="orderList"></div></div>`;
+    const refresh=()=>draw();$('#orderThreshold').oninput=refresh;$('#orderSearch').oninput=refresh;
+    $('#addPickedOrders').onclick=async()=>{const picks=[...document.querySelectorAll('.orderPick:checked')];if(!picks.length){toast('حدد صنفاً واحداً على الأقل');return;}for(const el of picks){const product=products.find(p=>Number(p.id)===Number(el.dataset.id));const qty=num(document.querySelector(`.orderQty[data-id="${el.dataset.id}"]`)?.value);if(!product||qty<=0)continue;const existing=orderRows.find(x=>x.productId===product.id);if(existing){existing.requestQty=qty;await put('orders',existing);}else{const row={productId:product.id,code:product.code||'',name:product.name,requestQty:qty,createdAt:new Date().toISOString()};row.id=await add('orders',row);orderRows.push(row);}}toast('تمت إضافة الأصناف إلى كشف الطلبات');draw();};
+    $('#addManualOrder').onclick=async()=>{const name=$('#manualOrderName').value.trim(),code=$('#manualOrderCode').value.trim(),qty=num($('#manualOrderQty').value);if(!name||qty<=0){toast('أدخل اسم الصنف وكمية صحيحة');return;}const row={productId:null,code,name,requestQty:qty,manual:true,createdAt:new Date().toISOString()};row.id=await add('orders',row);orderRows.push(row);$('#manualOrderCode').value='';$('#manualOrderName').value='';$('#manualOrderQty').value='1';draw();toast('أضيف الصنف إلى الطلبات فقط ولم يُسجل في المخزون');};
+    $('#printOrderList').onclick=()=>{const body=orderRows.map(r=>`<tr><td>${esc(r.code||'—')}</td><td>${esc(r.name)}</td><td>${num(r.requestQty)}</td></tr>`).join('');openPrintWindow(`<!doctype html><html dir="rtl"><meta charset="utf-8"><title>كشف طلبات الأصناف</title>${printBaseStyles('@page{size:A4;margin:15mm}')}<h2>كشف طلبات الأصناف</h2><table><thead><tr><th>رقم الصنف</th><th>اسم الصنف</th><th>الكمية المطلوبة</th></tr></thead><tbody>${body||'<tr><td colspan="3">لا توجد طلبات</td></tr>'}</tbody></table><script>window.onload=()=>window.print()<\/script></html>`);};
+    draw();
   }else if(page==='expenses'){
     const records=newestFirst(await all('expenses'));
     root.innerHTML=head('المصروفات','＋ إضافة مصروف',`voucherForm('expenses')`)+`
@@ -1001,7 +1017,7 @@ window.personForm=async(store,id=null)=>{
         <div class="form-grid">
           ${field('الاسم','name','text',old?.name||'',true)}
           ${field('رقم الجوال','phone','text',old?.phone||'')}
-          ${field('ملاحظات','note','text',old?.note||'')}
+          <div class="field"><label>ملاحظات</label><textarea name="note" rows="3" placeholder="اكتب ملاحظات السند">${esc(old?.note||'')}</textarea></div>
         </div>
         <button class="btn">حفظ البيانات</button>
       </form>
@@ -1312,6 +1328,8 @@ window.invoiceForm=async(store,editId=null)=>{
 
       </div>
 
+      <div class="field"><label>خصم الفاتورة (مبلغ)</label><input name="discount" type="number" min="0" step="0.01" value="${old?.discount??0}" placeholder="أدخل قيمة الخصم"></div>
+
       <div class="invoice-total">
         المبلغ قبل الضريبة:
         <b id="subtotal">0</b>
@@ -1323,8 +1341,8 @@ window.invoiceForm=async(store,editId=null)=>{
 
         <br>
 
-        إجمالي الفاتورة:
-        <b id="invTotal">0</b>
+        الخصم: <b id="discountAmount">0</b><br>
+        إجمالي الفاتورة بعد الخصم: <b id="invTotal">0</b>
       </div>
 
       ${
@@ -1367,7 +1385,7 @@ window.invoiceForm=async(store,editId=null)=>{
           `
       }
 
-      ${field('ملاحظات الفاتورة','note','text',old?.note||'')}
+      <div class="field"><label>ملاحظات الفاتورة</label><textarea name="note" rows="3" placeholder="اكتب ملاحظات الفاتورة هنا">${esc(old?.note||'')}</textarea></div>
 
       <div class="form-actions">
         <button class="btn" type="submit" name="saveAction" value="save">حفظ</button>
@@ -1453,26 +1471,26 @@ window.invoiceForm=async(store,editId=null)=>{
         // Negative stock is allowed for sales; the user is warned once below.
       }
 
-      const rawTotal=currentLines.reduce(
-        (sum,line)=>sum+line.qty*line.price,
-        0
-      );
+      const rawTotal=currentLines.reduce((sum,line)=>sum+line.qty*line.price,0);
+      const discount=Math.max(0,num(form.get('discount')));
+      if(discount>rawTotal+0.001)throw Error('الخصم لا يمكن أن يتجاوز قيمة الأصناف قبل الضريبة');
+      const discountedRaw=Math.max(0,rawTotal-discount);
 
       const enabled=form.get('taxEnabled')==='true';
       const rate=Math.max(0,num(form.get('taxRate')));
       const mode=form.get('taxMode');
 
-      let subtotal=rawTotal;
+      let subtotal=discountedRaw;
       let tax=0;
-      let total=rawTotal;
+      let total=discountedRaw;
 
       if(enabled&&rate>0){
         if(mode==='inclusive'){
           subtotal=rawTotal/(1+rate/100);
           tax=rawTotal-subtotal;
         }else{
-          tax=rawTotal*rate/100;
-          total=rawTotal+tax;
+          tax=discountedRaw*rate/100;
+          total=discountedRaw+tax;
         }
       }
 
@@ -1592,6 +1610,7 @@ window.invoiceForm=async(store,editId=null)=>{
         currency:form.get('currency'),
         lines:currentLines,
         subtotal,
+        discount,
         tax,
         taxEnabled:enabled,
         taxRate:rate,
@@ -1927,7 +1946,7 @@ window.invoiceForm=async(store,editId=null)=>{
     });
   }
 
-  ['taxEnabled','taxRate','taxMode','currency'].forEach(name=>{
+  ['taxEnabled','taxRate','taxMode','currency','discount'].forEach(name=>{
     form.elements[name].addEventListener('change',calcTotal);
   });
 
@@ -1958,28 +1977,31 @@ window.calcTotal=()=>{
     return sum+quantity*price;
   },0);
 
+  const discount=Math.max(0,num(form.elements.discount?.value));
+  const discountedRaw=Math.max(0,raw-discount);
   const enabled=form.elements.taxEnabled.value==='true';
   const rate=Math.max(0,num(form.elements.taxRate.value));
   const mode=form.elements.taxMode.value;
 
-  let subtotal=raw;
+  let subtotal=discountedRaw;
   let tax=0;
-  let total=raw;
+  let total=discountedRaw;
 
   if(enabled&&rate>0){
 
     if(mode==='inclusive'){
-      subtotal=raw/(1+rate/100);
-      tax=raw-subtotal;
+      subtotal=discountedRaw/(1+rate/100);
+      tax=discountedRaw-subtotal;
     }else{
-      tax=raw*rate/100;
-      total=raw+tax;
+      tax=discountedRaw*rate/100;
+      total=discountedRaw+tax;
     }
   }
 
   const currency=form.elements.currency.value;
 
   $('#subtotal').textContent=money(subtotal,currency);
+  if($('#discountAmount'))$('#discountAmount').textContent=money(discount,currency);
   $('#taxAmount').textContent=money(tax,currency);
   $('#invTotal').textContent=money(total,currency);
 
@@ -2583,14 +2605,18 @@ window.printDoc=async(store,id)=>{
   const invoiceFooterImage=isSale?printSettings.invoiceFooterImage||'':'';
   const barcode=isSale?code39Svg(record.id):'';
   const detailBlock=isSale||isPurchase?`<div class="info"><div>الطرف: ${esc(partyName||'—')}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:isTransfer?`<div class="info"><div>رقم التحويل: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>من حساب: ${esc(record.fromAccountName)}</div><div>إلى حساب: ${esc(record.toAccountName)}</div><div>العملة: ${esc(record.currency)}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.note||'—')}</div></div>`:`<div class="info"><div>رقم السند: ${westernDigits(record.id)}</div><div>التاريخ: ${esc(westernDigits(record.date||''))}</div><div>الطرف: ${esc(partyName||'—')}</div><div>الحساب المالي: ${esc(record.accountName||'—')}</div><div>العملة: ${esc(record.currency||'')}</div><div>المبلغ: ${printAmount(record.amount)}</div><div>البيان: ${esc(record.title||record.note||'—')}</div></div>`;
-  const itemBlock=isSale||isPurchase?`<table class="invoice-items"><thead><tr>${isSale?'':'<th>رقم الصنف</th>'}<th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${printAmount(record.subtotal)}</div><div>الضريبة (${westernDigits(record.taxRate||0)}%): ${printAmount(record.tax)}</div><h3>الإجمالي مع الضريبة: ${printAmount(record.total)}</h3>${isSale?`<div>المدفوع: ${printAmount(paid)}</div><div>المتبقي: ${printAmount(remaining)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
-  const notesBlock=isSale&&invoiceNotes.trim()?`<div class="invoice-notes"><b>ملاحظات وشروط الاستبدال والاسترجاع</b>${invoiceNotes.split(/\r?\n/).filter(Boolean).map(line=>`<div>${esc(line)}</div>`).join('')}</div>`:'';
+  const notesText=String(record.note||'').trim();
+  const notesBlock=notesText?`<div class="invoice-notes"><b>ملاحظات</b>${notesText.split(/\r?\n/).filter(Boolean).map(line=>`<div>${esc(line)}</div>`).join('')}</div>`:'';
+  const discountBlock=(isSale||isPurchase)&&num(record.discount)>0?`<div>الخصم: ${printAmount(record.discount)}</div>`:'';
+  const itemBlock=isSale||isPurchase?`<table class="invoice-items"><thead><tr>${isSale?'':'<th>رقم الصنف</th>'}<th>اسم الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${lines}</tbody></table><div class="total"><div>الإجمالي قبل الضريبة: ${printAmount(record.subtotal)}</div>${discountBlock}<div>الضريبة (${westernDigits(record.taxRate||0)}%): ${printAmount(record.tax)}</div><h3>الإجمالي مع الضريبة: ${printAmount(record.total)}</h3>${isSale?`<div>المدفوع: ${printAmount(paid)}</div><div>المتبقي: ${printAmount(remaining)}</div><h4>تفاصيل التحصيل</h4><table><thead><tr><th>الحساب المالي</th><th>المبلغ</th></tr></thead><tbody>${paymentDetails}</tbody></table>`:''}</div>`:'';
   const thermalCss='@page{size:70mm auto;margin:0}html,body{width:70mm!important;min-width:70mm!important;max-width:70mm!important;margin:0!important;padding:0!important}body{box-sizing:border-box;width:58mm!important;padding:1.5mm!important;font-size:9.5px;line-height:1.2;overflow:visible!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}.org-header{display:block;width:100%;text-align:center;border:0;border-bottom:1px solid #555;padding:0 0 1mm;margin:0 0 1mm;break-inside:avoid;page-break-inside:avoid}.org-logo{display:block;width:100%!important;max-width:100%!important;max-height:22mm!important;height:auto!important;object-fit:contain;margin:0 auto 1mm}.org-details h2{font-size:13px;font-weight:800;line-height:1.2;margin:0 0 .5mm}.org-details div{font-size:9.5px;font-weight:700;line-height:1.2;margin:.15mm 0}.sale-title{font-size:13.5px;font-weight:800;text-align:center;border:1px solid #333;border-radius:1.5mm;padding:.8mm;margin:1mm 0 1mm;break-inside:avoid;page-break-inside:avoid}.info{width:100%;margin:.8mm 0;padding:.5mm 0;border:0;border-radius:0;font-size:9px;line-height:1.2;text-align:center;break-inside:avoid;page-break-inside:avoid}.info div{margin:.2mm 0;text-align:center}.center{width:100%;text-align:center;break-inside:avoid;page-break-inside:avoid}.barcode{display:block;width:92%!important;max-width:92%!important;height:10mm!important;margin:.5mm auto}.center>div{font-size:9px;font-weight:700}h1{font-size:13.5px;margin:.8mm 0}.invoice-items{width:100%!important;max-width:100%!important;table-layout:fixed;border-collapse:collapse;margin:.8mm 0;font-size:8.8px;break-inside:auto}.invoice-items th,.invoice-items td{border:0!important;border-bottom:.25mm solid #777!important;padding:.65mm .25mm;text-align:center!important;vertical-align:middle;overflow-wrap:normal;word-break:normal;white-space:normal;line-height:1.18}.invoice-items thead{border-top:.3mm solid #333;border-bottom:.4mm solid #333}.invoice-items th{font-size:8.5px;font-weight:800;background:transparent!important}.invoice-items th:nth-child(1),.invoice-items td:nth-child(1){width:40%;text-align:center!important;overflow-wrap:anywhere}.invoice-items th:nth-child(2),.invoice-items td:nth-child(2){width:10%;white-space:nowrap}.invoice-items th:nth-child(3),.invoice-items td:nth-child(3){width:16%;white-space:nowrap}.invoice-items th:nth-child(4),.invoice-items td:nth-child(4){width:16%;white-space:nowrap}.invoice-items th:nth-child(5),.invoice-items td:nth-child(5){width:18%;white-space:nowrap}.invoice-items tr{break-inside:avoid;page-break-inside:avoid}.total{width:100%;padding:.5mm 0;margin-top:.8mm;border:0;border-radius:0;font-size:9px;line-height:1.2;break-inside:avoid;page-break-inside:avoid}.total>div{margin:.25mm 0;text-align:center}.total h3{font-size:12px;font-weight:800;overflow-wrap:anywhere;white-space:normal;margin:.7mm 0;text-align:center;border:1px solid #333;border-radius:1mm;padding:1mm}.total h4{font-size:9px;margin:.6mm 0 .3mm;text-align:center}.total table{font-size:8.8px;margin:.3mm 0}.total table th,.total table td{border:0!important;border-bottom:.2mm solid #aaa!important;padding:.5mm;text-align:center}.invoice-notes{width:100%;border-top:1px dashed #555;padding-top:.8mm;margin-top:.8mm;font-size:9.2px;font-weight:700;line-height:1.3;text-align:center;overflow-wrap:anywhere;break-inside:auto}.invoice-notes b{display:block;text-align:center;font-size:10px;font-weight:800;margin-bottom:.5mm}.invoice-notes div{margin:.25mm 0;text-align:center;font-weight:700}.footer{text-align:center;margin:.7mm 0;font-size:8.5px;line-height:1.15;break-inside:avoid;page-break-inside:avoid}.footer p{margin:.25mm 0}.decorative-barcode-wrap{width:100%;margin:.6mm 0 0;break-inside:avoid;page-break-inside:avoid}.decorative-barcode{display:block;width:92%;height:7mm;margin:auto}.invoice-footer-image{display:block!important;width:106%!important;max-width:106%!important;min-width:0!important;height:auto!important;max-height:21mm!important;object-fit:contain!important;margin:.5mm auto 0;padding:0;break-inside:avoid;page-break-inside:avoid}img{max-width:100%;height:auto}*{box-sizing:border-box}';
   const css=isThermal?thermalCss:'@page{size:A4;margin:12mm}';
   const html=`<html dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>${printBaseStyles(css)}</head><body class="${isSale?'sale-thermal':''}">${orgHeader}<h1 class="${isSale?'sale-title':''}">${title}</h1>${isSale?`<div class="center">${barcode}<div>رقم الفاتورة: ${westernDigits(record.id)}</div></div>`:''}${detailBlock}${itemBlock}${notesBlock}<div class="footer"><p>شكراً لتعاملكم معنا</p><p>تاريخ الطباعة: ${westernDigits(today())}</p></div>${isSale&&invoiceFooterImage?`<div class="decorative-barcode-wrap"><img class="invoice-footer-image" src="${invoiceFooterImage}" alt="صورة أسفل الفاتورة"></div>`:''}</body></html>`;
   openPrintWindow(html);
 };
 
+
+window.removeOrderItem=async id=>{await del('orders',Number(id));toast('تم حذف الصنف من كشف الطلبات');await render();};
 
 /* =====================================
    حذف السجلات
@@ -3299,7 +3325,7 @@ window.backupData=async()=>{
     'settings',
     'employees',
     'cashAccounts',
-    'cashTransfers','salesReturns','purchaseReturns','journals'
+    'cashTransfers','salesReturns','purchaseReturns','journals','orders'
   ];
 
   const backup={
@@ -3378,12 +3404,12 @@ window.restoreBackup=()=>{
         'settings',
         'employees',
         'cashAccounts',
-        'cashTransfers','salesReturns','purchaseReturns'
+        'cashTransfers','salesReturns','purchaseReturns','journals','orders'
       ];
 
       for(const store of stores){
         if(!Array.isArray(backup.data[store])){
-          if(['cashTransfers','salesReturns','purchaseReturns','journals'].includes(store)){backup.data[store]=[];continue;}
+          if(['cashTransfers','salesReturns','purchaseReturns','journals','orders'].includes(store)){backup.data[store]=[];continue;}
           throw Error(`بيانات ${store} غير موجودة أو غير صحيحة`);
         }
       }
