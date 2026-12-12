@@ -1,9 +1,9 @@
 /* أبو حمزة - نظام الإدارة والحسابات */
-const DB='abu_hamza_db', VER=8; // v43: منع حذف الفاتورة المرتبطة بمردود وفصل قيد التسوية
+const DB='abu_hamza_db', VER=9; // v43: منع حذف الفاتورة المرتبطة بمردود وفصل قيد التسوية
 
 const stores=[
   'customers','suppliers','products','sales','purchases',
-  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns','cashCustomers'
+  'receipts','payments','expenses','settings','employees','cashAccounts','cashTransfers','salesReturns','purchaseReturns','cashCustomers','journals'
 ];
 
 const currencies=[
@@ -442,14 +442,14 @@ async function cashAccountOptions(currency=null){
 */
 async function computeCashBalances(){
   const [
-    accounts,sales,receipts,payments,expenses,transfers,salesReturns,purchaseReturns
+    accounts,sales,receipts,payments,expenses,transfers,salesReturns,purchaseReturns,journals
   ]=await Promise.all([
     all('cashAccounts'),
     all('sales'),
     all('receipts'),
     all('payments'),
     all('expenses'),
-    all('cashTransfers'),all('salesReturns'),all('purchaseReturns')
+    all('cashTransfers'),all('salesReturns'),all('purchaseReturns'),all('journals')
   ]);
 
   return accounts.map(account=>{
@@ -501,6 +501,7 @@ async function computeCashBalances(){
       if(Number(record.fromAccountId)===Number(account.id))balance-=num(record.amount);
       if(Number(record.toAccountId)===Number(account.id))balance+=num(record.amount);
     });
+    journals.forEach(record=>{if(record.currency!==account.currency)return;if(record.debitType==='cash'&&Number(record.debitId)===Number(account.id))balance+=num(record.amount);if(record.creditType==='cash'&&Number(record.creditId)===Number(account.id))balance-=num(record.amount);});
 
     return {...account,balance};
   });
@@ -705,7 +706,28 @@ async function render(){
     const rows=[]; for(const inv of purchases)for(const l of inv.lines||[])rows.push({type:'شراء',date:inv.supplierInvoiceDate||inv.date,invoice:inv.supplierInvoiceNo||inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of sales)for(const l of inv.lines||[])rows.push({type:'بيع',date:inv.date,invoice:inv.id,party:inv.partyName,code:l.code,name:l.name,qty:l.qty,price:l.price}); for(const inv of purchases){} for(const r of purchaseReturns)for(const l of r.lines||[])rows.push({type:'مردود شراء',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:-num(l.qty),price:l.price}); for(const r of salesReturns)for(const l of r.lines||[])rows.push({type:'مردود بيع',date:r.date,invoice:r.originalInvoiceId,party:r.partyName,code:l.code,name:l.name,qty:num(l.qty),price:l.price});
     root.innerHTML=head('حركة الأصناف')+`<div class="form-grid"><div class="field"><label>بحث برقم الصنف أو الاسم</label><input id="moveSearch" placeholder="ابحث عن صنف"></div><div class="field"><label>نوع الحركة</label><select id="moveType"><option value="all">كل الحركات</option><option value="شراء">المشتريات</option><option value="بيع">المبيعات</option><option value="مردود شراء">مردود المشتريات</option><option value="مردود بيع">مردود المبيعات</option></select></div></div><div id="movementTable"></div>`;
     const draw=()=>{const q=$('#moveSearch').value.toLowerCase(),t=$('#moveType').value;const filtered=newestFirst(rows).filter(r=>(t==='all'||r.type===t)&&(`${r.code} ${r.name}`).toLowerCase().includes(q));$('#movementTable').innerHTML=table(['الحركة','التاريخ','رقم الفاتورة','المورد/العميل','كود الصنف','الصنف','الكمية','سعر الوحدة'],filtered.map(r=>`<tr><td>${r.type}</td><td>${r.date}</td><td>${esc(r.invoice)}</td><td>${esc(r.party)}</td><td>${esc(r.code||'')}</td><td>${esc(r.name)}</td><td>${r.qty}</td><td>${money(r.price,'SAR')}</td></tr>`).join(''));};$('#moveSearch').oninput=draw;$('#moveType').onchange=draw;draw();
-  }else if(['receipts','payments','expenses'].includes(page)){
+  }else if(page==='expenses'){
+    const records=newestFirst(await all('expenses'));
+    root.innerHTML=head('المصروفات','＋ إضافة مصروف',`voucherForm('expenses')`)+`
+      <div class="form-grid">
+        <div class="field"><label>من تاريخ</label><input id="expenseFrom" type="date"></div>
+        <div class="field"><label>إلى تاريخ</label><input id="expenseTo" type="date"></div>
+        <div class="field"><label>البحث في البيان</label><input id="expenseDescription" placeholder="اكتب البيان"></div>
+      </div>
+      <div class="form-actions"><button class="btn light" id="printExpenses">طباعة كشف المصروفات</button></div>
+      <div id="expenseTable"></div>`;
+    const filtered=()=>records.filter(r=>{const d=String(r.date||'').slice(0,10),q=$('#expenseDescription').value.trim().toLowerCase();return (!$('#expenseFrom').value||d>=$('#expenseFrom').value)&&(!$('#expenseTo').value||d<=$('#expenseTo').value)&&(!q||String(r.title||r.note||'').toLowerCase().includes(q));});
+    const draw=()=>$('#expenseTable').innerHTML=table(['رقم','التاريخ','البيان','الحساب المالي','العملة','المبلغ','إجراء'],filtered().map(r=>`<tr><td>${r.id}</td><td>${r.date}</td><td>${esc(r.title||r.note||'')}</td><td>${esc(r.accountName||'—')}</td><td>${r.currency}</td><td>${money(r.amount,r.currency)}</td><td><button class="btn light" onclick="printDoc('expenses',${r.id})">طباعة</button> <button class="btn light" onclick="voucherForm('expenses',${r.id})">تعديل</button> <button class="btn danger" onclick="removeRow('expenses',${r.id})">حذف</button></td></tr>`).join(''));
+    ['#expenseFrom','#expenseTo'].forEach(x=>$(x).onchange=draw);$('#expenseDescription').oninput=draw;draw();
+    $('#printExpenses').onclick=()=>printRegister('كشف المصروفات',filtered().map(r=>({date:r.date,number:r.id,party:r.accountName,description:r.title||r.note||'',amount:r.amount,currency:r.currency})),['التاريخ','الرقم','الحساب المالي','البيان','المبلغ']);
+  }else if(page==='journals'){
+    const records=newestFirst(await all('journals'));
+    root.innerHTML=head('القيود اليومية','＋ إنشاء قيد',`journalForm()`)+`<div class="form-grid"><div class="field"><label>من تاريخ</label><input id="journalFrom" type="date"></div><div class="field"><label>إلى تاريخ</label><input id="journalTo" type="date"></div><div class="field"><label>الطرف</label><input id="journalParty" placeholder="اسم الحساب"></div><div class="field"><label>البيان</label><input id="journalDescription" placeholder="بيان القيد"></div></div><div class="form-actions"><button class="btn light" id="printJournals">طباعة كشف القيود</button></div><div id="journalTable"></div>`;
+    const filtered=()=>records.filter(r=>{const d=String(r.date||'').slice(0,10),party=$('#journalParty').value.trim().toLowerCase(),desc=$('#journalDescription').value.trim().toLowerCase();return (!$('#journalFrom').value||d>=$('#journalFrom').value)&&(!$('#journalTo').value||d<=$('#journalTo').value)&&(!party||`${r.debitName} ${r.creditName}`.toLowerCase().includes(party))&&(!desc||String(r.note||'').toLowerCase().includes(desc));});
+    const draw=()=>$('#journalTable').innerHTML=table(['رقم القيد','التاريخ','من (مدين)','إلى (دائن)','البيان','المبلغ','إجراءات'],filtered().map(r=>`<tr><td>${r.id}</td><td>${r.date}</td><td>${esc(r.debitName)}</td><td>${esc(r.creditName)}</td><td>${esc(r.note||'')}</td><td>${money(r.amount,r.currency)}</td><td><button class="btn light" onclick="printJournal(${r.id})">طباعة</button> <button class="btn light" onclick="journalForm(${r.id})">تعديل</button> <button class="btn danger" onclick="removeJournal(${r.id})">حذف</button></td></tr>`).join(''));
+    ['#journalFrom','#journalTo'].forEach(x=>$(x).onchange=draw);['#journalParty','#journalDescription'].forEach(x=>$(x).oninput=draw);draw();
+    $('#printJournals').onclick=()=>printRegister('كشف القيود اليومية',filtered().map(r=>({date:r.date,number:r.id,party:`${r.debitName} ← ${r.creditName}`,description:r.note||'',amount:r.amount,currency:r.currency})),['التاريخ','رقم القيد','طرفا القيد','البيان','المبلغ']);
+  }else if(['receipts','payments'].includes(page)){
     const records=newestFirst(await all(page));
 
     const title={
@@ -1987,6 +2009,33 @@ window.calcTotal=()=>{
    سندات القبض والصرف والمصروفات
 ===================================== */
 
+function journalAccountKey(type,id){return `${type}:${id}`;}
+async function journalAccounts(currency){
+ const [cash,customers,suppliers,employees]=await Promise.all([all('cashAccounts'),all('customers'),all('suppliers'),all('employees')]);
+ return [
+  ...cash.filter(x=>x.currency===currency).map(x=>({type:'cash',id:x.id,name:`صندوق/بنك: ${x.name}`})),
+  ...customers.map(x=>({type:'customers',id:x.id,name:`عميل: ${x.name}`})),
+  ...suppliers.map(x=>({type:'suppliers',id:x.id,name:`مورد: ${x.name}`})),
+  ...employees.map(x=>({type:'employees',id:x.id,name:`موظف: ${x.name}`})),
+  {type:'expense',id:0,name:'حساب المصروفات'}
+ ];
+}
+window.journalForm=async(editId=null)=>{
+ const old=editId?(await all('journals')).find(x=>Number(x.id)===Number(editId)):null;
+ const currency=old?.currency||currencies[0][0], accounts=await journalAccounts(currency);
+ if(accounts.length<2){toast('لا توجد حسابات كافية لإنشاء القيد');return;}
+ const options=accounts.map(a=>[journalAccountKey(a.type,a.id),a.name]);
+ modal(old?'تعديل قيد يومية':'قيد يومية',`<form id="journalForm"><div class="form-grid">${field('التاريخ','date','date',old?.date||today(),true)}${sel('العملة','currency',currencies)}</div><div class="form-grid"><div class="field"><label>الحساب المدين</label><select name="debit" required>${opts(options)}</select></div><div class="field"><label>الحساب الدائن</label><select name="credit" required>${opts(options)}</select></div></div><div class="form-grid">${field('المبلغ','amount','number',old?.amount??'',true)}${field('البيان','note','text',old?.note||'',true)}</div><div class="form-actions"><button class="btn" type="submit" value="save">حفظ القيد</button><button class="btn gold" type="submit" value="print">حفظ وطباعة</button></div></form>`,async(form,el,submitter)=>{
+  const [dt,di]=form.get('debit').split(':'),[ct,ci]=form.get('credit').split(':');if(dt===ct&&di===ci)throw Error('يجب اختيار حسابين مختلفين');const amount=num(form.get('amount'));if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
+  const cur=form.get('currency'),list=await journalAccounts(cur),debit=list.find(x=>x.type===dt&&String(x.id)===di),credit=list.find(x=>x.type===ct&&String(x.id)===ci);if(!debit||!credit)throw Error('الحساب المختار غير متاح لهذه العملة');
+  const data={...(old||{}),date:form.get('date'),currency:cur,debitType:dt,debitId:Number(di),debitName:debit.name,creditType:ct,creditId:Number(ci),creditName:credit.name,amount,note:form.get('note'),updatedAt:new Date().toISOString()};let id;if(old){await put('journals',data);id=old.id;}else id=await add('journals',{...data,createdAt:new Date().toISOString()});if(submitter?.value==='print')await printJournal(id);
+ });
+ const form=$('#journalForm');form.elements.currency.value=currency;const refresh=async()=>{const list=await journalAccounts(form.elements.currency.value),o=opts(list.map(a=>[journalAccountKey(a.type,a.id),a.name]));form.elements.debit.innerHTML=o;form.elements.credit.innerHTML=o;};await refresh();if(old){form.elements.debit.value=journalAccountKey(old.debitType,old.debitId);form.elements.credit.value=journalAccountKey(old.creditType,old.creditId);}form.elements.currency.onchange=refresh;
+};
+window.removeJournal=async id=>{if(!confirm('هل تريد حذف القيد؟'))return;await del('journals',id);render();};
+window.printJournal=async id=>{const r=(await all('journals')).find(x=>Number(x.id)===Number(id));if(!r)return;printRegister(`قيد يومية رقم ${r.id}`,[{date:r.date,number:r.id,party:`مدين: ${r.debitName} / دائن: ${r.creditName}`,description:r.note,amount:r.amount,currency:r.currency}],['التاريخ','رقم القيد','الحسابان','البيان','المبلغ']);};
+function printRegister(title,rows,headers){const w=window.open('','_blank');if(!w){toast('اسمح بالنوافذ المنبثقة للطباعة');return;}const body=rows.slice().sort((a,b)=>String(a.date).localeCompare(String(b.date))).map(r=>`<tr><td>${esc(r.date||'')}</td><td>${esc(r.number??'')}</td><td>${esc(r.party||'')}</td><td>${esc(r.description||'')}</td><td>${money(r.amount,r.currency||'SAR')}</td></tr>`).join('');w.document.write(`<!doctype html><html dir="rtl"><meta charset="utf-8"><title>${title}</title>${printBaseStyles()}<h2>${title}</h2><table><thead><tr>${headers.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${body||`<tr><td colspan="5">لا توجد بيانات</td></tr>`}</tbody></table><script>window.onload=()=>window.print()<\/script></html>`);w.document.close();}
+
 window.voucherForm=async (store,editId=null)=>{
   const isReceipt=store==='receipts',isPayment=store==='payments',isExpense=store==='expenses';
   const old=editId?(await all(store)).find(x=>Number(x.id)===Number(editId)):null;
@@ -2044,11 +2093,11 @@ function isCashSettledReturn(record){
 
 async function ledger(kind,id){
 
-  const [invoices,receipts,payments,expenses,returns]=await Promise.all([
+  const [invoices,receipts,payments,expenses,returns,journals]=await Promise.all([
     all(kind==='customers'?'sales':'purchases'),
     all('receipts'),
     all('payments'),
-    all('expenses'),all(kind==='customers'?'salesReturns':'purchaseReturns')
+    all('expenses'),all(kind==='customers'?'salesReturns':'purchaseReturns'),all('journals')
   ]);
 
   let rows=[];
@@ -2128,9 +2177,11 @@ async function ledger(kind,id){
     receipts.filter(x=>x.partyId===id&&x.partyType==='employees').forEach(record=>rows.push({type:'سند قبض من الموظف',id:record.id,date:record.date,currency:record.currency,plus:0,minus:record.amount,accountName:record.accountName,ref:record}));
   }
 
-  return rows.sort((a,b)=>
-    a.date.localeCompare(b.date)||a.id-b.id
-  );
+  journals.forEach(j=>{
+    const matchesDebit=j.debitType===kind&&Number(j.debitId)===Number(id),matchesCredit=j.creditType===kind&&Number(j.creditId)===Number(id);
+    if(matchesDebit||matchesCredit){let plus=0,minus=0;if(kind==='suppliers'){plus=matchesCredit?j.amount:0;minus=matchesDebit?j.amount:0;}else{plus=matchesDebit?j.amount:0;minus=matchesCredit?j.amount:0;}rows.push({type:`قيد يومية #${j.id} (${matchesDebit?'مدين':'دائن'})`,id:j.id,date:j.date,currency:j.currency,plus,minus,accountName:matchesDebit?j.creditName:j.debitName,ref:j});}
+  });
+  return rows.sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id);
 }
 
 
@@ -2492,6 +2543,7 @@ window.removeReturn=async(returnStore,id)=>{
 ===================================== */
 
 window.printDoc=async(store,id)=>{
+  if(store==='journals'){await printJournal(id);return;}
   const record=(await all(store)).find(item=>item.id===Number(id));if(!record){toast('المستند غير موجود');return;}
   const isSale=store==='sales'||store==='salesReturns',isPurchase=store==='purchases'||store==='purchaseReturns',isReturn=store==='salesReturns'||store==='purchaseReturns',isReceipt=store==='receipts',isPayment=store==='payments',isExpense=store==='expenses',isTransfer=store==='cashTransfers';
   const printAmount=value=>new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(num(value));
@@ -3207,7 +3259,7 @@ window.backupData=async()=>{
     'settings',
     'employees',
     'cashAccounts',
-    'cashTransfers','salesReturns','purchaseReturns'
+    'cashTransfers','salesReturns','purchaseReturns','journals'
   ];
 
   const backup={
@@ -3291,7 +3343,7 @@ window.restoreBackup=()=>{
 
       for(const store of stores){
         if(!Array.isArray(backup.data[store])){
-          if(['cashTransfers','salesReturns','purchaseReturns'].includes(store)){backup.data[store]=[];continue;}
+          if(['cashTransfers','salesReturns','purchaseReturns','journals'].includes(store)){backup.data[store]=[];continue;}
           throw Error(`بيانات ${store} غير موجودة أو غير صحيحة`);
         }
       }
