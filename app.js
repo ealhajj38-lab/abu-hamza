@@ -643,25 +643,49 @@ async function render(){
         `invoiceForm('${page}')`
       )+
       `
-        <div class="field">
-          <label>البحث برقم الفاتورة أو الطرف أو الصنف</label>
-          <input id="invoiceSearch" placeholder="اكتب للبحث">
+        <div class="form-grid invoice-filters">
+          <div class="field">
+            <label>البحث برقم الفاتورة</label>
+            <input id="filterInvoiceNumber" inputmode="numeric" placeholder="رقم الفاتورة">
+          </div>
+          <div class="field">
+            <label>البحث باسم العميل / المورد</label>
+            <input id="filterPartyName" placeholder="اسم الطرف">
+          </div>
+          <div class="field">
+            <label>البحث برقم الصنف</label>
+            <input id="filterProductCode" placeholder="كود الصنف">
+          </div>
+          <div class="field">
+            <label>البحث بالتاريخ</label>
+            <input id="filterInvoiceDate" type="date">
+          </div>
         </div>
 
         <div id="invoiceTable">${invoiceTable(page,invoices)}</div>
       `;
 
-    $('#invoiceSearch').oninput=event=>{
-      const query=event.target.value.trim().toLowerCase();
+    const filterInvoices=()=>{
+      const number=$('#filterInvoiceNumber').value.trim().toLowerCase();
+      const party=$('#filterPartyName').value.trim().toLowerCase();
+      const code=$('#filterProductCode').value.trim().toLowerCase();
+      const date=$('#filterInvoiceDate').value;
 
-      const filtered=invoices.filter(invoice=>
-        (`${invoice.id} ${invoice.partyName} ${
-          (invoice.lines||[]).map(line=>line.name+' '+line.code).join(' ')
-        }`).toLowerCase().includes(query)
-      );
-
+      const filtered=invoices.filter(invoice=>{
+        const invoiceDate=String(invoice.date||'').slice(0,10);
+        const parsedDate=invoice.date ? new Date(invoice.date) : null;
+        const normalizedDate=parsedDate && !Number.isNaN(parsedDate.getTime())
+          ? `${parsedDate.getFullYear()}-${String(parsedDate.getMonth()+1).padStart(2,'0')}-${String(parsedDate.getDate()).padStart(2,'0')}`
+          : invoiceDate;
+        return (!number || String(invoice.id).toLowerCase().includes(number)) &&
+          (!party || String(invoice.partyName||'').toLowerCase().includes(party)) &&
+          (!code || (invoice.lines||[]).some(line=>String(line.code||'').toLowerCase().includes(code))) &&
+          (!date || invoiceDate===date || normalizedDate===date);
+      });
       $('#invoiceTable').innerHTML=invoiceTable(page,filtered);
     };
+    ['#filterInvoiceNumber','#filterPartyName','#filterProductCode'].forEach(selector=>$(selector).oninput=filterInvoices);
+    $('#filterInvoiceDate').onchange=filterInvoices;
 
   }else if(['salesReturns','purchaseReturns'].includes(page)){
     const returns=await all(page);

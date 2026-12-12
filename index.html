@@ -101,7 +101,7 @@
 <script src="config.js?v=34"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.8/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="app.js?v=46"></script>
+<script src="app.js?v=47"></script>
 
 <script>
 (function(){
@@ -130,7 +130,7 @@
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js?v=46', {updateViaCache:'none'}).then(reg => reg.update()).catch(error => console.warn('Service worker registration failed:', error));
+    navigator.serviceWorker.register('./sw.js?v=47', {updateViaCache:'none'}).then(reg => reg.update()).catch(error => console.warn('Service worker registration failed:', error));
   });
 }
 </script>
