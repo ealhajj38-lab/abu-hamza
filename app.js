@@ -1419,12 +1419,14 @@ window.invoiceForm=async(store,editId=null)=>{
           row.querySelector('[name=productId]').value
         );
 
-        const product=products.find(x=>x.id===productId);
+        const product=products.find(x=>Number(x.id)===productId);
+        const historicalCode=row.dataset.historicalCode||'';
+        const historicalName=row.dataset.historicalName||'';
 
         return {
           productId,
-          code:product?.code||'',
-          name:product?.name||'',
+          code:product?.code||historicalCode,
+          name:product?.name||historicalName,
           qty:num(row.querySelector('[name=qty]').value),
           price:num(row.querySelector('[name=price]').value)
         };
@@ -1445,7 +1447,7 @@ window.invoiceForm=async(store,editId=null)=>{
 
       const productMap=new Map(
         latestProducts.map(product=>[
-          product.id,
+          Number(product.id),
           {...product}
         ])
       );
@@ -1477,7 +1479,8 @@ window.invoiceForm=async(store,editId=null)=>{
         const product=productMap.get(Number(productId));
 
         if(!product){
-          throw Error('أحد الأصناف غير موجود');
+          // صنف تاريخي حُذف من المخزون: نحافظ عليه في الفاتورة دون تعديل المخزون.
+          continue;
         }
 
         // Negative stock is allowed for sales; the user is warned once below.
@@ -1585,6 +1588,7 @@ window.invoiceForm=async(store,editId=null)=>{
       */
       for(const line of currentLines){
         const product=productMap.get(Number(line.productId));
+        if(!product) continue; // لا نعيد إنشاء صنف محذوف ولا نغيّر صنفاً آخر بالخطأ.
 
         product.qty+=isSale
           ?-line.qty
@@ -1602,7 +1606,7 @@ window.invoiceForm=async(store,editId=null)=>{
       }
 
       for(const [id,product] of productMap){
-        const original=latestProducts.find(x=>x.id===id);
+        const original=latestProducts.find(x=>Number(x.id)===Number(id));
 
         if(original&&product.qty!==original.qty){
           await put('products',product);
@@ -1689,12 +1693,14 @@ window.invoiceForm=async(store,editId=null)=>{
   function addLineToUI(line={}){
 
     const product=products.find(
-      x=>x.id===line.productId
+      x=>Number(x.id)===Number(line.productId)
     )||products[0];
 
     const row=document.createElement('div');
 
     row.className='line-row';
+    row.dataset.historicalCode=line.code||'';
+    row.dataset.historicalName=line.name||'';
 
     row.innerHTML=`
       <div class="field">
@@ -1728,8 +1734,17 @@ window.invoiceForm=async(store,editId=null)=>{
 
     $('#lines').append(row);
 
-    row.querySelector('[name=productId]').value=
-      line.productId||product.id;
+    const productSelect=row.querySelector('[name=productId]');
+    const matchingProduct=products.find(x=>Number(x.id)===Number(line.productId));
+    if(line.productId&&!matchingProduct){
+      const historicalOption=document.createElement('option');
+      historicalOption.value=String(line.productId);
+      historicalOption.textContent=`${line.code||''} - ${line.name||'صنف غير موجود بالمخزون'} (صنف تاريخي)`;
+      productSelect.appendChild(historicalOption);
+      historicalOption.selected=true;
+    }else{
+      productSelect.value=String(line.productId||product.id);
+    }
 
     const updateLineCost=()=>{
       const selected=products.find(x=>Number(x.id)===Number(row.querySelector('[name=productId]').value));
