@@ -459,7 +459,7 @@ async function computeCashBalances(){
       if(invoice.currency!==account.currency)return;
 
       (invoice.payments||[]).forEach(payment=>{
-        if(Number(payment.accountId)===account.id){
+        if(Number(payment.accountId)===Number(account.id)){
           balance+=num(payment.amount);
         }
       });
@@ -468,7 +468,7 @@ async function computeCashBalances(){
     receipts.forEach(record=>{
       if(
         record.currency===account.currency &&
-        Number(record.accountId)===account.id
+        Number(record.accountId)===Number(account.id)
       ){
         balance+=num(record.amount);
       }
@@ -477,7 +477,7 @@ async function computeCashBalances(){
     payments.forEach(record=>{
       if(
         record.currency===account.currency &&
-        Number(record.accountId)===account.id
+        Number(record.accountId)===Number(account.id)
       ){
         balance-=num(record.amount);
       }
@@ -1267,6 +1267,32 @@ window.invoiceForm=async(store,editId=null)=>{
 
   let lines=old?.lines?.map(line=>({...line}))||[]; // الفاتورة الجديدة تبدأ بلا أصناف؛ التعديل يحتفظ بالأسطر القديمة
 
+  // ربط سطر الفاتورة بمعرّف الصنف مع التحقق من تطابق بياناته المحفوظة.
+  const normInvoiceText=value=>String(value??'').trim().replace(/\s+/g,' ').toLocaleLowerCase();
+  const resolveInvoiceProduct=line=>{
+    const lineId=line?.productId;
+    const lineCode=normInvoiceText(line?.code);
+    const lineName=normInvoiceText(line?.name);
+    const idMatch=(lineId!==undefined&&lineId!==null&&lineId!=='')
+      ?products.find(p=>String(p.id)===String(lineId))
+      :null;
+    const matchesSavedText=p=>
+      (!lineCode||normInvoiceText(p.code)===lineCode) &&
+      (!lineName||normInvoiceText(p.name)===lineName);
+    if(idMatch){
+      if((!lineCode&&!lineName)||matchesSavedText(idMatch))return idMatch;
+      // إذا كان المعرّف يشير إلى صنف مختلف عن وصف الفاتورة، لا نخمن صنفاً آخر.
+      if(lineCode&&lineName){
+        const exactPair=products.filter(p=>normInvoiceText(p.code)===lineCode&&normInvoiceText(p.name)===lineName);
+        return exactPair.length===1?exactPair[0]:null;
+      }
+      return null;
+    }
+    const exact=products.filter(p=>matchesSavedText(p)&&
+      ((lineCode&&normInvoiceText(p.code)===lineCode)||(lineName&&normInvoiceText(p.name)===lineName)));
+    return exact.length===1?exact[0]:null;
+  };
+
   const settings=await getSettings();
 
   const taxEnabled=old
@@ -1416,24 +1442,18 @@ window.invoiceForm=async(store,editId=null)=>{
         ...$('#lines').querySelectorAll('.line-row')
       ].map(row=>{
         const selectedValue=String(row.querySelector('[name=productId]').value||'');
-        const selectedIsHistorical=selectedValue.startsWith('__historical__');
-        const selectedId=selectedIsHistorical?null:Number(selectedValue);
-        const originalId=row.dataset.originalProductId||'';
-        const product=selectedId!==null
-          ?products.find(x=>Number(x.id)===selectedId)
+        const product=selectedValue && selectedValue!=='__historical__'
+          ?products.find(x=>String(x.id)===selectedValue)
           :null;
-        const historicalCode=row.dataset.historicalCode||'';
-        const historicalName=row.dataset.historicalName||'';
-
+        const isHistorical=selectedValue==='__historical__';
         return {
-          productId:product?product.id:(originalId?Number(originalId):null),
-          code:product?.code||historicalCode,
-          name:product?.name||historicalName,
+          productId:product?product.id:null,
+          code:product?(row.dataset.savedCode||product.code||''):(isHistorical?row.dataset.savedCode||'':''),
+          name:product?(row.dataset.savedName||product.name||''):(isHistorical?row.dataset.savedName||'':''),
           qty:num(row.querySelector('[name=qty]').value),
           price:num(row.querySelector('[name=price]').value)
         };
-
-      }).filter(line=>(line.productId!==null&&Number.isFinite(Number(line.productId)))||line.name||line.code);
+      }).filter(line=>line.productId!==null||line.name||line.code);
 
       if(!currentLines.length){
         throw Error('أضف صنفاً واحداً على الأقل');
@@ -1460,13 +1480,9 @@ window.invoiceForm=async(store,editId=null)=>{
       */
       if(old){
         for(const line of old.lines||[]){
-          const product=productMap.get(Number(line.productId));
-
-          if(product){
-            product.qty+=isSale
-              ?num(line.qty)
-              :-num(line.qty);
-          }
+          const matched=resolveInvoiceProduct(line);
+          const product=matched?productMap.get(Number(matched.id)):null;
+          if(product) product.qty+=isSale ? num(line.qty) : -num(line.qty);
         }
       }
 
@@ -1691,31 +1707,16 @@ window.invoiceForm=async(store,editId=null)=>{
   form.elements.taxRate.value=taxRate;
   form.elements.taxMode.value=taxMode;
 
-  /* إضافة سطر صنف: استرجاع آمن للصنف التاريخي دون اختيار أول صنف بالخطأ */
-  function addLineToUI(line={}){
-
-    const hasHistoricalData=!!(line.productId||line.code||line.name);
-    let product=null;
-    if(line.productId!==undefined&&line.productId!==null&&line.productId!==''){
-      product=products.find(x=>String(x.id)===String(line.productId))||null;
-    }
-    if(!product&&line.code){
-      const code=String(line.code).trim().toLowerCase();
-      product=products.find(x=>String(x.code||'').trim().toLowerCase()===code)||null;
-    }
-    if(!product&&line.name){
-      const name=String(line.name).trim().toLowerCase();
-      product=products.find(x=>String(x.name||'').trim().toLowerCase()===name)||null;
-    }
-    // الصنف الافتراضي يُستخدم فقط لسطر جديد فارغ، وليس لسطر فاتورة محفوظة.
-    if(!product&&!hasHistoricalData) product=products[0]||null;
-
+  /* سطر الفاتورة: لا نستبدل الصنف التاريخي بصنف آخر عند تعذر المطابقة */
+  function addLineToUI(line={}, isExisting=!!(line.productId||line.code||line.name)){
+    const product=isExisting?resolveInvoiceProduct(line):null;
+    const originalCode=String(line.code||'');
+    const originalName=String(line.name||'');
     const row=document.createElement('div');
     row.className='line-row';
-    row.dataset.originalProductId=(line.productId!==undefined&&line.productId!==null)?String(line.productId):'';
-    row.dataset.historicalCode=line.code||'';
-    row.dataset.historicalName=line.name||'';
-
+    row.dataset.savedCode=originalCode;
+    row.dataset.savedName=originalName;
+    row.dataset.savedProductId=product?String(product.id):'';
     const defaultPrice=line.price??(product?(isSale?product.price:product.cost):0);
     row.innerHTML=`
       <div class="field">
@@ -1734,34 +1735,41 @@ window.invoiceForm=async(store,editId=null)=>{
       </div>
       <button type="button" class="btn danger remove-line">حذف السطر</button>
     `;
-
     $('#lines').append(row);
-    const productSelect=row.querySelector('[name=productId]');
+    const select=row.querySelector('[name=productId]');
     if(product){
-      productSelect.value=String(product.id);
-      // إذا عُثر على الصنف بالاسم أو الكود، نحتفظ بمعرّفه الصحيح.
-      row.dataset.originalProductId=String(product.id);
-    }else if(hasHistoricalData){
-      const historicalOption=document.createElement('option');
-      historicalOption.value='__historical__';
-      historicalOption.textContent=`${line.code||''} - ${line.name||'صنف تاريخي غير موجود بالمخزون'}`;
-      productSelect.appendChild(historicalOption);
-      productSelect.value='__historical__';
-    }else if(productSelect.options.length>1){
-      productSelect.value=String(products[0].id);
+      select.value=String(product.id);
+      const selectedOption=[...select.options].find(o=>o.value===String(product.id));
+      if(selectedOption&&(originalCode||originalName)) selectedOption.textContent=`${originalCode||product.code||''} - ${originalName||product.name}`;
+    }else if(isExisting){
+      const historical=document.createElement('option');
+      historical.value='__historical__';
+      historical.textContent=`${originalCode} - ${originalName||'صنف تاريخي غير مرتبط بالمخزون'}`;
+      select.appendChild(historical);
+      select.value='__historical__';
+    }else if(product){
+      select.value=String(product.id);
     }
 
-    const updateLineCost=()=>{
-      const selected=products.find(x=>String(x.id)===String(productSelect.value));
-      row.querySelector('.line-cost-value').textContent=selected?money(selected.cost,selected.currency||'SAR'):'—';
+    const updateLineSelection=()=>{
+      const selected=products.find(p=>String(p.id)===String(select.value));
       if(selected){
-        row.dataset.originalProductId=String(selected.id);
-        row.dataset.historicalCode='';
-        row.dataset.historicalName='';
+        row.dataset.savedProductId=String(selected.id);
+        row.dataset.savedCode=String(selected.code||'');
+        row.dataset.savedName=String(selected.name||'');
+        row.querySelector('.line-cost-value').textContent=money(selected.cost,selected.currency||'SAR');
+      }else if(select.value==='__historical__'){
+        row.dataset.savedProductId='';
+        row.querySelector('.line-cost-value').textContent='—';
+      }else{
+        row.dataset.savedProductId='';
+        row.dataset.savedCode='';
+        row.dataset.savedName='';
+        row.querySelector('.line-cost-value').textContent='—';
       }
+      calcTotal();
     };
-    productSelect.addEventListener('change',updateLineCost);
-    updateLineCost();
+    select.addEventListener('change',updateLineSelection);
     row.querySelector('.remove-line').onclick=()=>{row.remove();calcTotal();};
     row.querySelectorAll('input,select').forEach(input=>{
       input.addEventListener('input',calcTotal);
@@ -2914,16 +2922,34 @@ window.cashTransferForm=async()=>{
     <div class="form-actions"><button class="btn" type="submit" name="saveAction" value="save">حفظ</button><button class="btn gold" type="submit" name="saveAction" value="print">حفظ وطباعة</button></div>
   </form>`;
   modal('تحويل بين الصناديق والبنوك',html,async (form,formElement,submitter)=>{
-    const currency=form.get('currency'),from=accounts.find(a=>a.id===Number(form.get('fromAccountId'))),to=accounts.find(a=>a.id===Number(form.get('toAccountId'))),amount=num(form.get('amount'));
-    if(!from||!to||from.id===to.id)throw Error('اختر حسابين مختلفين');
+    const currency=form.get('currency');
+    const from=accounts.find(a=>Number(a.id)===Number(form.get('fromAccountId')));
+    const to=accounts.find(a=>Number(a.id)===Number(form.get('toAccountId')));
+    const amount=num(form.get('amount'));
+    if(!from||!to||Number(from.id)===Number(to.id))throw Error('اختر حسابين مختلفين');
     if(from.currency!==currency||to.currency!==currency)throw Error('يجب أن تكون عملة الحسابين مطابقة لعملة التحويل');
     if(amount<=0)throw Error('أدخل مبلغاً صحيحاً');
-    const savedId=await add('cashTransfers',{date:form.get('date'),currency,fromAccountId:from.id,fromAccountName:from.name,toAccountId:to.id,toAccountName:to.name,amount,note:form.get('note'),createdAt:new Date().toISOString()});
+    const savedId=await add('cashTransfers',{
+      date:form.get('date'),currency,
+      fromAccountId:from.id,fromAccountName:from.name,
+      toAccountId:to.id,toAccountName:to.name,
+      amount,note:form.get('note'),createdAt:new Date().toISOString()
+    });
     if(submitter?.value==='print') await printDoc('cashTransfers',savedId);
   });
   const form=$('#cashTransferForm');
-  const sync=()=>{const currency=form.elements.currency.value;for(const name of ['fromAccountId','toAccountId']){const list=accounts.filter(a=>a.currency===currency);form.elements[name].innerHTML=opts(list.map(a=>[a.id,a.name]));}};
-  form.elements.currency.value=accounts[0].currency;sync();form.elements.currency.onchange=sync;
+  const sync=()=>{
+    const currency=form.elements.currency.value;
+    for(const name of ['fromAccountId','toAccountId']){
+      const list=accounts.filter(a=>a.currency===currency);
+      const previous=form.elements[name].value;
+      form.elements[name].innerHTML=opts(list.map(a=>[a.id,a.name]));
+      if(list.some(a=>String(a.id)===previous))form.elements[name].value=previous;
+    }
+  };
+  form.elements.currency.value=accounts[0].currency;
+  sync();
+  form.elements.currency.onchange=sync;
 };
 
 /* =====================================
@@ -3208,7 +3234,7 @@ window.printCashStatement=async id=>{
 
   receipts.forEach(record=>{
     if(
-      Number(record.accountId)===account.id&&
+      Number(record.accountId)===Number(account.id)&&
       record.currency===account.currency
     ){
       rows.push({
@@ -3223,7 +3249,7 @@ window.printCashStatement=async id=>{
 
   payments.forEach(record=>{
     if(
-      Number(record.accountId)===account.id&&
+      Number(record.accountId)===Number(account.id)&&
       record.currency===account.currency
     ){
       rows.push({
@@ -3238,7 +3264,7 @@ window.printCashStatement=async id=>{
 
   expenses.forEach(record=>{
     if(
-      Number(record.accountId)===account.id&&
+      Number(record.accountId)===Number(account.id)&&
       record.currency===account.currency
     ){
       rows.push({
@@ -3717,32 +3743,6 @@ window.checkAppData=async()=>{
 /* =====================================
    تشغيل التطبيق
 ===================================== */
-
-async function repairDuplicateCashAccounts(){
- const accounts=await all('cashAccounts'),groups=new Map();
- const norm=v=>String(v||'').trim().replace(/\s+/g,' ').toLocaleLowerCase();
- for(const a of accounts){const key=[norm(a.name),a.currency,norm(a.type)].join('|');if(!groups.has(key))groups.set(key,[]);groups.get(key).push(a);}
- const duplicateGroups=[...groups.values()].filter(g=>g.length>1);if(!duplicateGroups.length)return;
- const refs=[
-  ['sales',['payments'],'accountId'],['receipts',null,'accountId'],['payments',null,'accountId'],['expenses',null,'accountId'],
-  ['salesReturns',null,'accountId'],['purchaseReturns',null,'accountId'],['cashTransfers',null,'fromAccountId'],['cashTransfers',null,'toAccountId'],['journals',null,'debitId'],['journals',null,'creditId']
- ];
- for(const group of duplicateGroups){
-  group.sort((a,b)=>Number(a.id)-Number(b.id));const keep=group[0];let opening=num(keep.openingBalance);
-  for(const dup of group.slice(1)){
-   opening+=num(dup.openingBalance);
-   for(const [store,nested,field] of refs){
-    const rows=await all(store);for(const row of rows){let changed=false;
-     if(nested){const arr=row[nested]||[];for(const item of arr){if(Number(item[field])===Number(dup.id)){item[field]=keep.id;changed=true;}}}
-     else if(Number(row[field])===Number(dup.id)){row[field]=keep.id;changed=true;}
-     if(changed)await put(store,row);
-    }
-   }
-   await del('cashAccounts',dup.id);
-  }
-  if(num(keep.openingBalance)!==opening)await put('cashAccounts',{...keep,openingBalance:opening});
- }
-}
 
 window.addEventListener('load',async()=>{
 
